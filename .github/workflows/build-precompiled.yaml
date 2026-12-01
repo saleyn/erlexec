@@ -1,6 +1,10 @@
 name: Build Precompiled exec-port
 
 on:
+  workflow_run:
+    workflows: ["build"]
+    types: [completed]
+    branches: [master]
   workflow_dispatch:
     inputs:
       version:
@@ -70,6 +74,12 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-crt-git
             make
+
+      - name: Install Erlang/OTP
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: 29
+          rebar3-version: latest
 
       - name: Build exec-port (Linux/macOS)
         if: matrix.os != 'windows'

@@ -52,6 +52,9 @@ endif
 
 ifeq ($(findstring $(TARGET),linux),)
   MARCH   := $(TARGET)
+else ifneq ($(findstring mingw,$(TARGET)),)
+  # Windows/MSYS2 architecture
+  MARCH   := $(TARGET)
 else
   TEMP    := $(shell echo $(TARGET) | tr '-' '\n' | wc -l)
   ifeq ($(TEMP),4)
@@ -111,6 +114,10 @@ else ifeq ($(TARGET_SYS),solaris)
   LDFLAGS  += -lrt $(x64)
 else ifneq ($(filter $(TARGET_SYS),freebsd openbsd dragonfly),)
   CXXFLAGS += -DHAVE_SETRESUID -DHAVE_PIPE2 -DHAVE_WAIT4 $(X64)
+  LDFLAGS  += $(X64)
+else ifneq ($(findstring mingw,$(TARGET_SYS)),)
+  # Windows/MSYS2 environment (MINGW64_NT-10.0-* becomes mingw64_nt-10.0-*)
+  CXXFLAGS += -DHAVE_PIPE2 $(X64)
   LDFLAGS  += $(X64)
 else
   $(error Architecture $(TARGET_SYS) not supported!)
