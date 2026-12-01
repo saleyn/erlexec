@@ -168,6 +168,25 @@ defp deps do
 end
 ```
 
+## Precompiled Binaries
+
+Erlexec ships with precompiled `exec-port` binaries for popular platforms. When you build erlexec, the system automatically attempts to download the precompiled binary for your platform, speeding up the build process significantly.
+
+**Supported platforms with precompiled binaries:**
+- Linux x86_64
+- Linux ARM64 (aarch64)
+- macOS x86_64
+- macOS ARM64 (Apple Silicon)
+- Windows x86_64
+
+If a precompiled binary is not available for your platform or network access is unavailable, the build system automatically falls back to compiling from source.
+
+For more information, see [guides/precompiled-binaries.md](guides/precompiled-binaries.md), which covers:
+- How automatic downloads work
+- Manual binary downloads
+- Verification and troubleshooting
+- Fallback to source compilation
+
 ## Building From Source
 
 Make sure you have [rebar](http://github.com/basho/rebar) or

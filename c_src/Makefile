@@ -130,7 +130,15 @@ COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 
 # Targets
 
-all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) $(EXE_OUTPUT)
+all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt $(EXE_OUTPUT)
+
+download-attempt:
+	@if [ -x "$(CURDIR)/download-precompiled.sh" ]; then \
+		echo "Attempting to download precompiled exec-port..."; \
+		if bash "$(CURDIR)/download-precompiled.sh"; then \
+			exit 0; \
+		fi; \
+	fi
 
 clean:
 	rm -f $(EXE_OUTPUT) *.o *.d

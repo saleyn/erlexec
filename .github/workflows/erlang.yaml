@@ -140,192 +140,39 @@ jobs:
           CXX: ${{ matrix.compiler.CXX }}
         run:  make doc
 
-#  windows-msys2:
-#    name: OTP ${{ matrix.otp }} ${{ matrix.os }}.${{ matrix.msys2.msystem }}.${{ matrix.compiler.compiler }}
-#    runs-on: ${{ matrix.os }}
-#    strategy:
-#      fail-fast: false
-#      matrix:
-#        os: [ windows-latest ]
-#        msys2:
-#          - { msystem: MINGW64, arch: x86_64 }
-#        compiler:
-#          - { compiler: GNU,  CC: gcc,   CXX: g++ }
-#          - { compiler: LLVM, CC: clang, CXX: clang++ }
-#        otp: ["24.1", "24.2"]
-#    defaults:
-#      run:
-#        shell: msys2 {0}
-#    steps:
-#      - uses: actions/checkout@v2
-#      - uses: msys2/setup-msys2@v2
-#        with:
-#          msystem: ${{ matrix.msys2.msystem }}
-#          install: |
-#            pacman -Ss bash curl git base-devel mingw-w64-${{ matrix.msys2.arch }}-toolchain mingw-w64-${{ matrix.msys2.arch }}-gcc mingw-w64-${{ matrix.msys2.arch }}-clang mingw-w64-${{ matrix.msys2.arch }}-cmake mingw-w64-${{ matrix.msys2.arch }}-ninja mingw-w64-${{ matrix.msys2.arch }}-zlib erlang rebar3
-#          update: true
-#      - name: Build And Test
-#        env:
-#          CC: ${{ matrix.compiler.CC }}
-#          CXX: ${{ matrix.compiler.CXX }}
-#          SRC_DIR: ${{ github.workspace }}
-#          BUILD_DIR: ${{ github.workspace }}/build
-#          INSTALL_PREFIX: ${{ github.workspace }}/install
-#        run: |
-#          erl -eval '{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:format("Version=~s\n", [Version]), halt().' -noshell;
-#          make
-#
-  detect-release:
-    name: Detect Release
-    runs-on: ubuntu-latest
-    needs: [linux, linux-podman, macOS]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
-    outputs:
-      should_release: ${{ steps.resolve.outputs.should_release }}
-      version:        ${{ steps.resolve.outputs.version }}
+  windows-msys2:
+    name: OTP ${{ matrix.otp }} windows.${{ matrix.compiler.compiler }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler:
+          - { compiler: GNU,  CC: gcc,   CXX: g++ }
+        otp: [29]
+    defaults:
+      run:
+        shell: msys2 {0}
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
         with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Resolve release version
-        id: resolve
-        run: |
-          get_version() { sed -nE 's/.*\{vsn,\s*"([^"]+)".*/\1/p' | head -1; }
-
-          VERSION=$(cat src/erlexec.app.src | get_version)
-          PARENT_VERSION=$(git show "HEAD^:src/erlexec.app.src" 2>/dev/null | get_version || true)
-
-          if [ "$VERSION" != "$PARENT_VERSION" ]; then
-            echo "Version changed: $PARENT_VERSION -> $VERSION"
-            echo "version=$VERSION" >> $GITHUB_OUTPUT
-            echo "should_release=true" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # Version unchanged — if this commit landed within an hour of the
-          # last one, treat it as a follow-up fix to the same release and
-          # republish (replacing) the current version on Hex.pm.
-          COMMIT_TS=$(git show -s --format=%ct HEAD)
-          PARENT_TS=$(git show -s --format=%ct HEAD^)
-          AGE=$((COMMIT_TS - PARENT_TS))
-          MIN_AGE=$((MIN_AGE_HOURS * 3600))
-
-          if [ "$AGE" -lt $MIN_AGE ]; then
-            echo "Republishing updated release ($VERSION), modified $((AGE / 60)) minutes ago"
-            echo "version=$VERSION" >> $GITHUB_OUTPUT
-            echo "should_release=true" >> $GITHUB_OUTPUT
-          else
-            echo "Version unchanged ($VERSION), skipping release"
-            echo "should_release=false" >> $GITHUB_OUTPUT
-          fi
-
-  publish-to-hex:
-    name: Publish to Hex.pm
-    runs-on: ubuntu-latest
-    needs: [detect-release]
-    if: needs.detect-release.outputs.should_release == 'true'
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Setup Rebar3
+          msystem: UCRT64
+          update: true
+          install: |
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-g++
+            mingw-w64-ucrt-x86_64-make
+      - name: Install Erlang/OTP
         uses: erlef/setup-beam@v1
         with:
-          # Latest that excludes pre-releases
-          otp-version: "> 0"
-          elixir-version: "> 0"
-          rebar3-version: '3'
-          hexpm-mirrors: |
-            https://builds.hex.pm
-            https://cdn.jsdelivr.net/hex
-
-      - name: Check if version is already published
-        id: should_publish
-        run: |
-          VERSION="${{ needs.detect-release.outputs.version }}"
-          APP="erlexec"
-
-          INSERTED_AT=$(curl -fsS "https://hex.pm/api/packages/$APP" \
-            | jq -r --arg v "$VERSION" '.releases[] | select(.version == $v) | .inserted_at')
-
-          if [ -z "$INSERTED_AT" ]; then
-            echo "publish=true" >> $GITHUB_OUTPUT
-            echo "Version $VERSION not yet published — will publish"
-          else
-            PUBLISHED_TS=$(date -u -d "$INSERTED_AT" +%s)
-            NOW_TS=$(date -u +%s)
-            AGE=$((NOW_TS - PUBLISHED_TS))
-
-            # Hex.pm only allows replacing a release within 1 hour of publication.
-            if [ "$AGE" -lt 3600 ]; then
-              echo "publish=replace" >> $GITHUB_OUTPUT
-              echo "Version $VERSION published $((AGE / 60)) minutes ago — will replace"
-            else
-              echo "publish=false" >> $GITHUB_OUTPUT
-              echo "Version $VERSION published $((AGE / 60)) minutes ago — too old to replace, skipping"
-            fi
-          fi
-
-      - name: Publish to Hex.pm
-        if: steps.should_publish.outputs.publish != 'false'
+          otp-version: ${{ matrix.otp }}
+          rebar3-version: 3
+      - name: Build
         env:
-          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+          CC: ${{ matrix.compiler.CC }}
+          CXX: ${{ matrix.compiler.CXX }}
         run: |
-          VERSION="${{ needs.detect-release.outputs.version }}"
-          APP="erlexec"
-          if [ "${{ steps.should_publish.outputs.publish }}" = "replace" ]; then
-            echo "Replacing $APP $VERSION (published within the last hour)"
-            rebar3 hex publish --repo hexpm --yes --replace
-          else
-            echo "Publishing $APP $VERSION"
-            rebar3 hex publish --repo hexpm --yes
-          fi
-
-      - name: Retire prior version
-        if: steps.should_publish.outputs.publish != 'false'
-        run: |
-          set +e
-          APP=$(sed -nE '/\{application/{s/.*\{application,\s*([a-z_]+)\s*,.*/\1/p; q}' src/erlexec.app.src)
-
-          # Releases are returned newest-first.
-          VSNS=$(curl -fsS "https://hex.pm/api/packages/$APP" | jq -r '.releases[].version')
-
-          if [ -z "$VSNS" ]; then
-            echo "$APP: no releases were found on Hex"
-            exit 0
-          fi
-
-          echo "Releases (newest first):"
-          printf '%s\n' "$VSNS"
-
-          # Keep the KEEP_RELEASES most recent versions untouched; only
-          # consider retiring anything older than that.
-          KEEP=$(printf '%s\n' "$VSNS" | head -n "$KEEP_RELEASES")
-          CANDIDATES=$(printf '%s\n' "$VSNS" | tail -n +"$((KEEP_RELEASES + 1))")
-
-          if [ -z "$CANDIDATES" ]; then
-            echo "$APP: $KEEP_RELEASES or fewer releases, nothing to retire"
-            exit 0
-          fi
-
-          echo "Keeping latest versions:"
-          printf '%s\n' "$KEEP"
-
-          for VSN in $CANDIDATES; do
-            RETIREMENT=$(curl -fsS "https://hex.pm/api/packages/$APP/releases/$VSN" | jq -r '.retirement')
-            if [ "$RETIREMENT" = "null" ]; then
-              echo "Retiring version $VSN of $APP on Hex..."
-              mix hex.retire $APP $VSN deprecated --message "Deprecated"
-            else
-              echo "$APP $VSN is already retired, skipping"
-            fi
-          done
-        env:
-          HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+          erl -eval '{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:format("Version=~s\n", [Version]), halt().' -noshell -noinput
+          make info
+          make

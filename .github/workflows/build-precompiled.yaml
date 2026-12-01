@@ -1,0 +1,175 @@
+name: Build Precompiled exec-port
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (optional; auto-detect if empty)"
+        required: false
+        type: string
+  release:
+    types: [published]
+
+env:
+  PLATFORMS: "linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64"
+
+jobs:
+  build-exec-port:
+    name: Build exec-port for ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-latest
+            arch: x86_64
+            os: linux
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+            arch: aarch64
+            os: linux
+          - target: macos-x86_64
+            runner: macos-13
+            arch: x86_64
+            os: macos
+          - target: macos-aarch64
+            runner: macos-latest
+            arch: aarch64
+            os: macos
+          - target: windows-x86_64
+            runner: windows-2022
+            arch: x86_64
+            os: windows
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup build environment (Linux)
+        if: startsWith(matrix.runner, 'ubuntu-')
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc g++ make
+
+      - name: Setup build environment (macOS)
+        if: startsWith(matrix.runner, 'macos-')
+        run: |
+          brew install gcc make
+
+      - name: Setup build environment (Windows)
+        if: matrix.os == 'windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          path-type: inherit
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+
+      - name: Build exec-port (Linux/macOS)
+        if: matrix.os != 'windows'
+        run: |
+          cd c_src
+          make clean
+          make
+          echo "Build complete at $(pwd)"
+          ls -lah exec-port || true
+          file exec-port || true
+
+      - name: Build exec-port (Windows)
+        if: matrix.os == 'windows'
+        shell: msys2 {0}
+        run: |
+          cd c_src
+          make clean
+          make
+          echo "Build complete at $(pwd)"
+          ls -lah exec-port.exe || ls -lah exec-port || true
+          file exec-port.exe || file exec-port || true
+
+      - name: Prepare artifact
+        if: matrix.os != 'windows'
+        run: |
+          mkdir -p exec-port-artifacts
+          BINARY_PATH="c_src/priv/${{ matrix.os }}-${{ matrix.arch }}/exec-port"
+          if [ ! -f "$BINARY_PATH" ]; then
+            BINARY_PATH="c_src/exec-port"
+          fi
+          if [ -f "$BINARY_PATH" ]; then
+            cp "$BINARY_PATH" "exec-port-artifacts/exec-port-${{ matrix.target }}"
+            chmod +x "exec-port-artifacts/exec-port-${{ matrix.target }}"
+          else
+            echo "ERROR: exec-port binary not found!"
+            find c_src -name "exec-port*" -type f
+            exit 1
+          fi
+
+      - name: Prepare artifact (Windows)
+        if: matrix.os == 'windows'
+        shell: msys2 {0}
+        run: |
+          mkdir -p exec-port-artifacts
+          BINARY_PATH="c_src/priv/${{ matrix.os }}-${{ matrix.arch }}/exec-port.exe"
+          if [ ! -f "$BINARY_PATH" ]; then
+            BINARY_PATH="c_src/exec-port.exe"
+          fi
+          if [ -f "$BINARY_PATH" ]; then
+            cp "$BINARY_PATH" "exec-port-artifacts/exec-port-${{ matrix.target }}.exe"
+          else
+            echo "ERROR: exec-port.exe binary not found!"
+            find c_src -name "exec-port*" -type f
+            exit 1
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: exec-port-${{ matrix.target }}
+          path: exec-port-artifacts/
+          retention-days: 7
+
+  create-release-artifacts:
+    name: Create release artifacts
+    runs-on: ubuntu-latest
+    needs: [build-exec-port]
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: exec-port-*
+
+      - name: Prepare release artifacts
+        run: |
+          mkdir -p release-artifacts
+          for dir in artifacts/exec-port-*; do
+            if [ -d "$dir" ]; then
+              for file in "$dir"/*; do
+                if [ -f "$file" ]; then
+                  gzip -c "$file" > "release-artifacts/$(basename "$file").gz"
+                fi
+              done
+            fi
+          done
+          ls -lah release-artifacts/
+
+      - name: Upload to release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v1
+        with:
+          files: release-artifacts/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create release summary
+        run: |
+          echo "### Precompiled exec-port Binaries" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Built for the following platforms:" >> $GITHUB_STEP_SUMMARY
+          find release-artifacts -type f -exec basename {} \; | sort | sed 's/^/- /' >> $GITHUB_STEP_SUMMARY
