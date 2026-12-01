@@ -382,7 +382,9 @@ init_native_state(NodeMap, Edges, GraphOpts, ProcMap, PidToId,
   SinkNodes = maps:filter(fun(_, N) -> maps:get(sink, N, undefined) =:= erl end, NodeMap),
   Exposed = exposed_process_streams(NodeMap, EdgesBySource),
   InboundOpen = inbound_stdin_counts(Edges),
-  TaskComplete = maps:from_list([{Id, false} || Id <- maps:keys(NodeMap)]),
+  % Track completion of process tasks only (not sink tasks which don't generate DOWN messages)
+  ProcessTasks = [Id || Id <- maps:keys(NodeMap), maps:get(cmd, maps:get(Id, NodeMap), undefined) =/= undefined],
+  TaskComplete = maps:from_list([{Id, false} || Id <- ProcessTasks]),
   #{
     node_map             => NodeMap,
     proc_map             => ProcMap,
@@ -632,10 +634,20 @@ close_downstream_stdin(FromId, EdgesBySource, State0 = #{proc_map := ProcMap, ta
       % Check if all stdin sources are complete
       AllSourcesComplete = lists:all(fun(SourceId) -> maps:get(SourceId, TaskCompleteAcc, false) end, StdinSourcesForRecipient),
 
-      case {Count =:= 0, AllSourcesComplete, maps:get(RecipientId, ProcMap, undefined)} of
-        {true, true, #{ospid := RecipientOsPid}} ->
-          _ = exec:send(RecipientOsPid, eof),
-          StateAcc#{inbound_open := InOpen};
+      % Send EOF to recipient only if:
+      % 1. All stdin connections are closed (Count =:= 0)
+      % 2. All upstream sources have completed (AllSourcesComplete)
+      case {Count =:= 0, AllSourcesComplete} of
+        {true, true} ->
+          case maps:get(RecipientId, ProcMap, undefined) of
+            #{ospid := RecipientOsPid} ->
+              % Process task: send EOF
+              _ = exec:send(RecipientOsPid, eof),
+              StateAcc#{inbound_open := InOpen};
+            _ ->
+              % Non-process task (sink, etc): no EOF needed
+              StateAcc#{inbound_open := InOpen}
+          end;
         _ ->
           StateAcc#{inbound_open := InOpen}
       end

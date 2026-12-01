@@ -5,6 +5,7 @@ Date:   2016-11-14
 */
 #pragma once
 
+#ifndef _WIN32
 #include <sys/types.h>
 #include <sys/time.h>
 #include <sys/stat.h>
@@ -16,6 +17,11 @@ Date:   2016-11-14
 #include <signal.h>
 #include <termios.h>
 #include <sys/ioctl.h>
+#else
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
+#endif
 
 #ifdef HAVE_CAP
 #include <sys/prctl.h>
@@ -37,6 +43,8 @@ enum class FdType {
 #endif
 
 #include <assert.h>
+
+#ifndef _WIN32
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/time.h>
@@ -44,6 +52,11 @@ enum class FdType {
 #include <grp.h>
 #include <pwd.h>
 #include <fcntl.h>
+#else
+#include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
+#endif
 #include <map>
 #include <list>
 #include <deque>

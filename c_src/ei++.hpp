@@ -43,8 +43,12 @@
 
 // Pre-emptively undefine Windows macros before including ei.h (which pulls in windows.h on Windows)
 #ifdef _WIN32
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #endif
 
 #include <ei.h>
@@ -61,6 +65,7 @@
 #endif
 #include <limits>
 #include <assert.h>
+#include <cstdint>
 
 // Undefine Windows macros that conflict with our enum names (second pass to be safe)
 #ifdef _WIN32

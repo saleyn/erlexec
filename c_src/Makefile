@@ -46,25 +46,16 @@ endif
 
 
 # By default use poll(2). If USE_POLL=0 is defined, use select(2):
-ifneq ($(filter $(USE_POLL),0 1 true),)
-  CXXFLAGS += -DUSE_POLL=$(USE_POLL)
-endif
-
-ifeq ($(findstring $(TARGET),linux),)
-  MARCH   := $(TARGET)
-else ifneq ($(findstring mingw,$(TARGET)),)
-  # Windows/MSYS2 architecture
-  MARCH   := $(TARGET)
-else
-  TEMP    := $(shell echo $(TARGET) | tr '-' '\n' | wc -l)
-  ifeq ($(TEMP),4)
-    MARCH := $(TARGET)
-  else
-    MARCH := $(TARGET)-gnu
+# Windows doesn't have poll(), so disable it on Windows (check for both mingw and windows)
+ifeq ($(or $(findstring mingw,$(TARGET)),$(findstring windows,$(TARGET))),)
+  ifneq ($(filter $(USE_POLL),0 1 true),)
+    CXXFLAGS += -DUSE_POLL=$(USE_POLL)
   endif
+else
+  CXXFLAGS += -DUSE_POLL=0
 endif
 
-X64       := $(if $(findstring $(MARCH),x86_64),-m64)
+X64       := $(if $(findstring $(TARGET),x86_64),-m64)
 
 # Set optimization flag
 OPTIMIZE  ?= true
@@ -76,15 +67,16 @@ else
   CXXFLAGS += -O$(OPTIMIZE) -g
 endif
 
-CXX_VSN   ?= $(shell $(CXX) --version | sed -n '1s/^[^0-9]\+\([0-9]\+\)\(.[0-9-]\)\+.*$$/\1/p')
+CXX_VSN_EXTRACTED := $(shell $(CXX) --version 2>/dev/null | sed -n '1s/^[^0-9]*\([0-9]\+\).*$$/\1/p')
+CXX_VSN   := $(if $(CXX_VSN_EXTRACTED),$(CXX_VSN_EXTRACTED),0)
 BASE_CXX  := $(notdir $(CXX))
 
 ifeq ($(BASE_CXX),g++)
-  ifeq ($(shell expr $(CXX_VSN) \>= 13),1)
+  ifeq ($(shell test $(CXX_VSN) -ge 13 && echo 1 || echo 0),1)
     C20_FEATURES=1
   endif
 else ifeq ($(BASE_CXX),clang++)
-  ifeq ($(shell expr $(CXX_VSN) \>= 15),1)
+  ifeq ($(shell test $(CXX_VSN) -ge 15 && echo 1 || echo 0),1)
     C20_FEATURES=1
   endif
 endif
@@ -128,6 +120,10 @@ LDFLAGS    += $(ERL_LDFLAGS) -lei
 
 SRC_DIR     = $(CURDIR)
 EXE_OUTPUT ?= $(BASEDIR)/priv/exec-port
+# Add .exe extension on Windows (check for both mingw and windows in TARGET)
+ifneq ($(or $(findstring mingw,$(TARGET)),$(findstring windows,$(TARGET))),)
+  EXE_OUTPUT := $(EXE_OUTPUT).exe
+endif
 EXE_DIR    := $(dir $(EXE_OUTPUT))
 
 SOURCES    := $(wildcard *.c*)
@@ -137,25 +133,53 @@ COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 
 # Targets
 
-all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt $(EXE_OUTPUT)
+.PHONY: all clean info download-attempt copy-priv
+
+all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt $(EXE_OUTPUT) copy-priv
 
 download-attempt:
-	@if [ -x "$(CURDIR)/download-precompiled.sh" ]; then \
-		echo "Attempting to download precompiled exec-port..."; \
-		if bash "$(CURDIR)/download-precompiled.sh"; then \
-			exit 0; \
-		fi; \
+	@echo "download-attempt: Checking for download-precompiled.sh at $(CURDIR)/download-precompiled.sh"
+	@ls -la "$(CURDIR)/download-precompiled.sh" 2>&1 || echo "download-attempt: Script not found in directory listing"
+	@if [ -f "$(CURDIR)/download-precompiled.sh" ]; then \
+		echo "download-attempt: Script found, attempting download..."; \
+		bash "$(CURDIR)/download-precompiled.sh" && echo "download-attempt: Successfully downloaded precompiled binary" || echo "download-attempt: Download failed or binary not available, will compile"; \
+	else \
+		echo "download-attempt: Script not found"; \
 	fi
 
 clean:
 	rm -f $(EXE_OUTPUT) *.o *.d
+
+copy-priv:
+	@echo "copy-priv: TARGET=$(TARGET), EXE_OUTPUT=$(EXE_OUTPUT)"
+	@if [ -f "$(EXE_OUTPUT)" ]; then \
+	  echo "copy-priv: Binary exists at $(EXE_OUTPUT)"; \
+	  if [ "$(EXE_OUTPUT)" != "$(BASEDIR)/priv/exec-port" ] && [ "$(EXE_OUTPUT)" != "$(BASEDIR)/priv/exec-port.exe" ]; then \
+	    mkdir -p "$(BASEDIR)/priv/"; \
+	    cp -v "$(EXE_OUTPUT)" "$(BASEDIR)/priv/"; \
+	  else \
+	    echo "copy-priv: Binary already in $(BASEDIR)/priv/ directory"; \
+	  fi; \
+	else \
+	  echo "copy-priv: Binary NOT found at $(EXE_OUTPUT)"; \
+	fi
+	@case "$(or $(findstring mingw,$(TARGET)),$(findstring windows,$(TARGET)))" in \
+	  "") echo "copy-priv: Not Windows, skipping debug output" ;; \
+	  *)  echo "EXE_OUTPUT: $(EXE_OUTPUT)"; \
+	      echo "Contents of $(BASEDIR)/priv/:"; \
+	      ls -la "$(BASEDIR)/priv/" 2>/dev/null | grep -E "exec-port|^total" || echo "(exec-port not found)"; \
+	      echo "Contents of $(BASEDIR)/_build/default/lib/erlexec/priv/:"; \
+	      ls -la "$(BASEDIR)/_build/default/lib/erlexec/priv/" 2>/dev/null || echo "(directory not found)"; \
+	      echo "Contents of $(BASEDIR)/_build/test/lib/erlexec/priv/:"; \
+	      ls -la "$(BASEDIR)/_build/test/lib/erlexec/priv/" 2>/dev/null || echo "(directory not found)"; \
+	      ;; \
+	esac
 
 info:
 	@echo "SOURCES:    $(SOURCES)"
 	@echo "OBJECTS:    $(OBJECTS)"
 	@echo "TARGET:     $(TARGET)"
 	@echo "TARGET_SYS: $(TARGET_SYS)"
-	@echo "MARCH:      $(MARCH)"
 	@echo "OUTPUT:     $(EXE_OUTPUT)"
 	@echo "OUT_DIR:    $(EXE_DIR)"
 

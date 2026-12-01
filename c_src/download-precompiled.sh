@@ -89,8 +89,8 @@ main() {
   target=$(determine_platform)
   echo "Detected platform: $target" >&2
 
-  # Determine output path
-  local output_path="${SCRIPT_DIR}/priv/${target}/exec-port"
+  # Determine output path - simplified to priv/exec-port (no platform subdirectory)
+  local output_path="${SCRIPT_DIR}/priv/exec-port"
   [[ "$target" == windows* ]] && output_path="${output_path}.exe"
 
   # Try to download precompiled binary
@@ -117,13 +117,6 @@ main() {
   fi
 
   if download_binary "$download_url" "$output_path"; then
-    # Try to create a symlink from c_src/exec-port to priv/{platform}/exec-port
-    local symlink_path="${SCRIPT_DIR}/exec-port"
-    [[ "$target" == windows* ]] && symlink_path="${symlink_path}.exe"
-
-    rm -f "$symlink_path" 2>/dev/null || true
-    ln -s "$output_path" "$symlink_path" 2>/dev/null || true
-
     echo "Successfully downloaded precompiled exec-port" >&2
     return 0
   else

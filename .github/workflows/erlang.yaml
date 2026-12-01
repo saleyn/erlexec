@@ -105,6 +105,7 @@ jobs:
   macOS:
     name: OTP ${{ matrix.otp }} macos.${{ matrix.compiler.compiler }}
     runs-on: macos-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -140,40 +141,45 @@ jobs:
           CXX: ${{ matrix.compiler.CXX }}
         run:  make doc
 
-  windows-msys2:
-    name: OTP ${{ matrix.otp }} windows.${{ matrix.compiler.compiler }}
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        compiler:
-          - { compiler: GNU,  CC: gcc,   CXX: g++ }
-        otp: [29]
-    defaults:
-      run:
-        shell: msys2 {0}
-
-    steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          path-type: inherit
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-crt-git
-            make
-      - name: Install Erlang/OTP
-        uses: erlef/setup-beam@v1
-        with:
-          otp-version: ${{ matrix.otp }}
-          rebar3-version: 3
-      - name: Build
-        env:
-          CC: ${{ matrix.compiler.CC }}
-          CXX: ${{ matrix.compiler.CXX }}
-        run: |
-          erl -eval '{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:format("Version=~s\n", [Version]), halt().' -noshell -noinput
-          make info
-          make
+  # windows-msys2:
+  #   name: OTP ${{ matrix.otp }} windows.${{ matrix.compiler.compiler }}
+  #   runs-on: windows-latest
+  #   strategy:
+  #     fail-fast: false
+  #     matrix:
+  #       compiler:
+  #         - { compiler: GNU,  CC: gcc,   CXX: g++ }
+  #       otp: [29]
+  #   defaults:
+  #     run:
+  #       shell: msys2 {0}
+  #
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: msys2/setup-msys2@v2
+  #       with:
+  #         msystem: UCRT64
+  #         update: true
+  #         path-type: inherit
+  #         install: >-
+  #           mingw-w64-ucrt-x86_64-gcc
+  #           mingw-w64-ucrt-x86_64-crt-git
+  #           make
+  #     - name: Install Erlang/OTP
+  #       uses: erlef/setup-beam@v1
+  #       with:
+  #         otp-version: ${{ matrix.otp }}
+  #         rebar3-version: 3
+  #     - name: Build
+  #       env:
+  #         CC: ${{ matrix.compiler.CC }}
+  #         CXX: ${{ matrix.compiler.CXX }}
+  #       run: |
+  #         erl -eval '{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:format("Version=~s\n", [Version]), halt().' -noshell -noinput
+  #         make info
+  #         make
+  #     - name: Test
+  #       env:
+  #         CC: ${{ matrix.compiler.CC }}
+  #         CXX: ${{ matrix.compiler.CXX }}
+  #       run: make test

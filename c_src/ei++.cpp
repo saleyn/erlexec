@@ -1,6 +1,8 @@
 // vim:ts=2:sw=2:et
+#ifndef _WIN32
 #include <unistd.h>
 #include <fcntl.h>
+#endif
 #include <sstream>
 #include <iomanip>
 #include "ei++.hpp"
@@ -103,11 +105,15 @@ int Serializer::set_handles(int in, int out, bool non_blocking)
 {
   m_fin = in;
   m_fout = out;
+#ifndef _WIN32
   if (non_blocking) {
     return fcntl(m_fin,  F_SETFL, fcntl(m_fin,  F_GETFL) | O_NONBLOCK)
       || fcntl(m_fout, F_SETFL, fcntl(m_fout, F_GETFL) | O_NONBLOCK);
   } else
     return 0;
+#else
+  return 0;
+#endif
 }
 
 //-----------------------------------------------------------------------------

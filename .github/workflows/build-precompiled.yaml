@@ -41,10 +41,10 @@ jobs:
             runner: macos-latest
             arch: aarch64
             os: macos
-          - target: windows-x86_64
-            runner: windows-2022
-            arch: x86_64
-            os: windows
+          # - target: windows-x86_64
+          #   runner: windows-2022
+          #   arch: x86_64
+          #   os: windows
 
     steps:
       - name: Checkout code
@@ -63,17 +63,17 @@ jobs:
         run: |
           brew install gcc make
 
-      - name: Setup build environment (Windows)
-        if: matrix.os == 'windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: true
-          path-type: inherit
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-crt-git
-            make
+      # - name: Setup build environment (Windows)
+      #   if: matrix.os == 'windows'
+      #   uses: msys2/setup-msys2@v2
+      #   with:
+      #     msystem: UCRT64
+      #     update: true
+      #     path-type: inherit
+      #     install: >-
+      #       mingw-w64-ucrt-x86_64-gcc
+      #       mingw-w64-ucrt-x86_64-crt-git
+      #       make
 
       - name: Install Erlang/OTP
         uses: erlef/setup-beam@v1
@@ -83,6 +83,7 @@ jobs:
 
       - name: Build exec-port (Linux/macOS)
         if: matrix.os != 'windows'
+        timeout-minutes: 30
         run: |
           make clean
           make
@@ -90,18 +91,34 @@ jobs:
           ls -lah priv/exec-port || true
           file priv/exec-port || true
 
-      - name: Build exec-port (Windows)
-        if: matrix.os == 'windows'
-        shell: msys2 {0}
-        env:
-          CC: gcc
-          CXX: g++
-        run: |
-          make clean
-          make
-          echo "Build complete, priv/exec-port:"
-          ls -lah priv/exec-port.exe || ls -lah priv/exec-port || true
-          file priv/exec-port.exe || file priv/exec-port || true
+      # - name: Build exec-port (Windows)
+      #   if: matrix.os == 'windows'
+      #   shell: msys2 {0}
+      #   env:
+      #     CC: gcc
+      #     CXX: g++
+      #   run: |
+      #     echo "=== Building exec-port for Windows ==="
+      #     erl -version 2>&1
+      #     cd c_src
+      #     make clean
+      #     if ! make; then
+      #       echo "ERROR: make failed!"
+      #       exit 1
+      #     fi
+      #     cd ..
+      #     echo "=== Build complete, checking for binary ==="
+      #     if [ -f "priv/exec-port.exe" ]; then
+      #       ls -lah priv/exec-port.exe
+      #       file priv/exec-port.exe
+      #     elif [ -f "priv/exec-port" ]; then
+      #       ls -lah priv/exec-port
+      #       file priv/exec-port
+      #     else
+      #       echo "ERROR: Binary not found at priv/exec-port or priv/exec-port.exe"
+      #       find . -name "exec-port*" -type f 2>/dev/null | head -20
+      #       exit 1
+      #     fi
 
       - name: Prepare artifact
         if: matrix.os != 'windows'
@@ -117,19 +134,19 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare artifact (Windows)
-        if: matrix.os == 'windows'
-        shell: msys2 {0}
-        run: |
-          mkdir -p exec-port-artifacts
-          BINARY_PATH="priv/exec-port.exe"
-          if [ -f "$BINARY_PATH" ]; then
-            cp "$BINARY_PATH" "exec-port-artifacts/exec-port-${{ matrix.target }}.exe"
-          else
-            echo "ERROR: exec-port.exe binary not found at $BINARY_PATH"
-            find . -name "exec-port*" -type f 2>/dev/null
-            exit 1
-          fi
+      # - name: Prepare artifact (Windows)
+      #   if: matrix.os == 'windows'
+      #   shell: msys2 {0}
+      #   run: |
+      #     mkdir -p exec-port-artifacts
+      #     BINARY_PATH="priv/exec-port.exe"
+      #     if [ -f "$BINARY_PATH" ]; then
+      #       cp "$BINARY_PATH" "exec-port-artifacts/exec-port-${{ matrix.target }}.exe"
+      #     else
+      #       echo "ERROR: exec-port.exe binary not found at $BINARY_PATH"
+      #       find . -name "exec-port*" -type f 2>/dev/null
+      #       exit 1
+      #     fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

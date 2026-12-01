@@ -5,7 +5,20 @@ Date:   2020-01-06
 */
 #pragma once
 
+#ifndef _WIN32
 #include <sys/poll.h>
+#else
+// Windows doesn't have poll.h; provide a minimal stub for compilation
+// The actual implementation will need to use select() or WSAPoll() on Windows
+#define POLLIN  1
+#define POLLOUT 2
+#define POLLERR 4
+struct pollfd {
+  int fd;
+  short events;
+  short revents;
+};
+#endif
 #include <vector>
 
 #include "ei++.hpp"
