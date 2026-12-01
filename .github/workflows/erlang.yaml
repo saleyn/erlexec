@@ -159,10 +159,11 @@ jobs:
         with:
           msystem: UCRT64
           update: true
-          install: |
+          path-type: inherit
+          install: >-
             mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-g++
-            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-crt-git
+            make
       - name: Install Erlang/OTP
         uses: erlef/setup-beam@v1
         with:
