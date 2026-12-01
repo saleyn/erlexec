@@ -290,7 +290,7 @@ test_run_graph_erl_sink_shorthand() ->
 test_run_graph_stderr_list_targets() ->
         Graph = [
                 #{id => producer,
-                    cmd => "echo ok",
+                    cmd => "sh -c 'echo ok >&2'",
                     stderr => [consumer]},
                 #{id => consumer,
                     cmd => "cat"}

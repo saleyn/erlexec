@@ -382,14 +382,17 @@ init_native_state(NodeMap, Edges, GraphOpts, ProcMap, PidToId,
   SinkNodes = maps:filter(fun(_, N) -> maps:get(sink, N, undefined) =:= erl end, NodeMap),
   Exposed = exposed_process_streams(NodeMap, EdgesBySource),
   InboundOpen = inbound_stdin_counts(Edges),
+  TaskComplete = maps:from_list([{Id, false} || Id <- maps:keys(NodeMap)]),
   #{
     node_map             => NodeMap,
     proc_map             => ProcMap,
     pid_to_id            => PidToId,
+    edges                => Edges,
     edges_by_source      => EdgesBySource,
     sink_nodes           => SinkNodes,
     exposed              => Exposed,
     inbound_open         => InboundOpen,
+    task_complete        => TaskComplete,
     sink_tagging         => maps:get(sink_tagging, GraphOpts, by_source),
     collect_stdout       => lists:member(stdout, maps:get(run_options, GraphOpts, [])),
     collect_stderr       => lists:member(stderr, maps:get(run_options, GraphOpts, [])),
@@ -606,25 +609,38 @@ maybe_capture_exit_reason(Reason, State = #{exit_reason := undefined}) ->
 maybe_capture_exit_reason(_Reason, State) ->
   State.
 
-close_downstream_stdin(FromId, EdgesBySource, State0 = #{proc_map := ProcMap}) ->
+close_downstream_stdin(FromId, EdgesBySource, State0 = #{proc_map := ProcMap, task_complete := TaskComplete}) ->
+  % Mark the exiting task as complete
+  State1 = State0#{task_complete := TaskComplete#{FromId => true}},
+
+  % Find all tasks that receive stdin from this task
   SenderTargets =
     maps:get({FromId, stdout}, EdgesBySource, []) ++
     maps:get({FromId, stderr}, EdgesBySource, []),
   RecipientIds = lists:usort([ToId || #{to := ToId, to_port := stdin} <- SenderTargets]),
+
+  % For each recipient, check if all its stdin sources are now complete
   lists:foldl(
-    fun(ToId, StateAcc = #{inbound_open := InOpenAcc}) ->
-      Count0 = maps:get(ToId, InOpenAcc, 0),
+    fun(RecipientId, StateAcc = #{inbound_open := InOpenAcc, task_complete := TaskCompleteAcc, edges := EdgesAcc}) ->
+      Count0 = maps:get(RecipientId, InOpenAcc, 0),
       Count = erlang:max(Count0 - 1, 0),
-      InOpen = maps:put(ToId, Count, InOpenAcc),
-      case {Count =:= 0, maps:get(ToId, ProcMap, undefined)} of
-        {true, #{ospid := ToOsPid}} ->
-          _ = exec:send(ToOsPid, eof),
+      InOpen = maps:put(RecipientId, Count, InOpenAcc),
+
+      % Find all stdin sources for this recipient
+      StdinSourcesForRecipient = [SrcId || #{from := SrcId, to := RcptId, to_port := stdin} <- EdgesAcc, RcptId =:= RecipientId],
+
+      % Check if all stdin sources are complete
+      AllSourcesComplete = lists:all(fun(SourceId) -> maps:get(SourceId, TaskCompleteAcc, false) end, StdinSourcesForRecipient),
+
+      case {Count =:= 0, AllSourcesComplete, maps:get(RecipientId, ProcMap, undefined)} of
+        {true, true, #{ospid := RecipientOsPid}} ->
+          _ = exec:send(RecipientOsPid, eof),
           StateAcc#{inbound_open := InOpen};
         _ ->
           StateAcc#{inbound_open := InOpen}
       end
     end,
-    State0,
+    State1,
     RecipientIds).
 
 finalize_native_result(State) ->
