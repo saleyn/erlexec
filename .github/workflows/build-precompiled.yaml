@@ -106,7 +106,10 @@ jobs:
         if: matrix.os != 'windows'
         run: |
           mkdir -p exec-port-artifacts
-          BINARY_PATH="c_src/priv/${{ matrix.os }}-${{ matrix.arch }}/exec-port"
+          BINARY_PATH="priv/${{ matrix.os }}-${{ matrix.arch }}/exec-port"
+          if [ ! -f "$BINARY_PATH" ]; then
+            BINARY_PATH="priv/${{ matrix.target }}/exec-port"
+          fi
           if [ ! -f "$BINARY_PATH" ]; then
             BINARY_PATH="c_src/exec-port"
           fi
@@ -114,8 +117,8 @@ jobs:
             cp "$BINARY_PATH" "exec-port-artifacts/exec-port-${{ matrix.target }}"
             chmod +x "exec-port-artifacts/exec-port-${{ matrix.target }}"
           else
-            echo "ERROR: exec-port binary not found!"
-            find c_src -name "exec-port*" -type f
+            echo "ERROR: exec-port binary not found at any expected location!"
+            find . -name "exec-port*" -type f 2>/dev/null | head -20
             exit 1
           fi
 
@@ -124,15 +127,18 @@ jobs:
         shell: msys2 {0}
         run: |
           mkdir -p exec-port-artifacts
-          BINARY_PATH="c_src/priv/${{ matrix.os }}-${{ matrix.arch }}/exec-port.exe"
+          BINARY_PATH="priv/${{ matrix.os }}-${{ matrix.arch }}/exec-port.exe"
+          if [ ! -f "$BINARY_PATH" ]; then
+            BINARY_PATH="priv/${{ matrix.target }}/exec-port.exe"
+          fi
           if [ ! -f "$BINARY_PATH" ]; then
             BINARY_PATH="c_src/exec-port.exe"
           fi
           if [ -f "$BINARY_PATH" ]; then
             cp "$BINARY_PATH" "exec-port-artifacts/exec-port-${{ matrix.target }}.exe"
           else
-            echo "ERROR: exec-port.exe binary not found!"
-            find c_src -name "exec-port*" -type f
+            echo "ERROR: exec-port.exe binary not found at any expected location!"
+            find . -name "exec-port*" -type f 2>/dev/null | head -20
             exit 1
           fi
 

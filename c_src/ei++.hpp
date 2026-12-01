@@ -50,7 +50,9 @@
 #include <algorithm>
 #include <iostream>
 #include <sys/time.h>
+#ifndef _WIN32
 #include <sys/resource.h>
+#endif
 #include <limits>
 #include <assert.h>
 
