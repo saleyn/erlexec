@@ -1541,9 +1541,18 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
         : i->second.success_code && !it->second
           ? i->second.success_code // Override success status code
           : it->second);
-      // The process exited and it requires to kill all other processes in the group
-      if (i->second.kill_group && i->second.cmd_gid != std::numeric_limits<int>::max() && i->second.cmd_gid)
-        erl_exec_kill(-(i->second.cmd_gid), SIGTERM, SRCLOC); // Kill all children in this group
+      // The process exited and it requires to kill all other processes in the group.
+      // Initiate group cleanup: send SIGTERM and set deadline for escalation to SIGKILL.
+      if (i->second.kill_group && i->second.cmd_gid != std::numeric_limits<int>::max() && i->second.cmd_gid) {
+        if (!i->second.grp_clean_sigterm) {
+          erl_exec_kill(-(i->second.cmd_gid), SIGTERM, SRCLOC); // Kill all children in this group
+          i->second.grp_clean_sigterm = true;
+          i->second.grp_clean_deadline.set(now, i->second.kill_timeout);
+          DEBUG(debug, "PID %d: initiated group cleanup (gid=%d, timeout=%ds)",
+                i->second.cmd_pid, i->second.cmd_gid, i->second.kill_timeout);
+          // Fall through and report the leader's exit; group cleanup continues asynchronously
+        }
+      }
 
       // Graph pipeline: kill the rest of the group only on *abnormal* exit (signaled, non-zero
       // exit code, or unknown/already-gone status), never on a clean zero-exit completion, and
@@ -1640,6 +1649,16 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
     if (!cmd.deadline.zero() && cmd.deadline.diff(now) <= 0) {
       stop_child(cmd, 0, now, false);
       cmd.deadline.clear();
+    }
+
+    // Handle group cleanup escalation: if SIGTERM was sent to group members
+    // and the deadline has passed, escalate to SIGKILL.
+    if (cmd.grp_clean_sigterm && !cmd.grp_clean_sigkill &&
+        !cmd.grp_clean_deadline.zero() && cmd.grp_clean_deadline.diff(now) <= 0) {
+      DEBUG(debug, "PID %d: escalating group cleanup to SIGKILL (gid=%d)",
+          pid, cmd.cmd_gid);
+      erl_exec_kill(-(cmd.cmd_gid), SIGKILL, SRCLOC);
+      cmd.grp_clean_sigkill = true;
     }
 
     // Wall-clock watchdog: kill the process if it has run longer than its

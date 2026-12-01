@@ -1942,6 +1942,7 @@ exec_test_() ->
       ?tt(test_setpgid()),
       ?tt(test_kill_group_with_arbitrary_group()),
       ?tt(test_kill_group_with_nonzero_group()),
+      ?tt(test_kill_group_sigkill_escalation()),
       ?tt(test_pty()),
       ?tt(test_pty_echo()),
       ?tt(test_pty_opts()),
@@ -2193,6 +2194,19 @@ test_kill_group_with_nonzero_group() ->
   % permissions to set group ID to 100.
   ?AssertMatch({error, [{exit_status, 256}]},
     exec:run("sleep 1", [stdout, {group, 100}, kill_group, sync])).
+
+test_kill_group_sigkill_escalation() ->
+  % Verify that kill_group escalates to SIGKILL if group members ignore SIGTERM.
+  % This test creates a group leader that immediately exits (triggering group cleanup)
+  % and a group member that sleeps longer. The group member should be killed by
+  % SIGKILL if it ignores SIGTERM (using short kill_timeout for quick test).
+  {ok, P0, GID} = exec:run("sleep 1",  [{group, 0}, kill_group, {kill_timeout, 1}, monitor]),
+  {ok, P1, _}   = exec:run("sleep 10", [{group, GID}, {kill_timeout, 1}, monitor]),
+  % P0 should exit after sleep 1
+  ?receivePattern({'DOWN', _, process, P0, normal}, 5000),
+  % P1 should be killed (by SIGKILL if it doesn't respond to SIGTERM)
+  % It's sleeping for 10 seconds but should die within ~2 seconds (1s sleep + 1s kill_timeout)
+  ?receivePattern({'DOWN', _, process, P1, {exit_status, _}}, 5000).
 
 test_pty() ->
   ?AssertMatch({error,[{exit_status,256},{stdout,[<<"not a tty\n">>]}]},

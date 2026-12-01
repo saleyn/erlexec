@@ -116,12 +116,13 @@ static std::map<std::string, int> g_file_sinks;
 // Types & variables
 //-------------------------------------------------------------------------
 
-MapChildrenT    ei::children;       // Map containing all managed processes
-                                    // started by this port program.
-MapKillPidT     ei::transient_pids; // Map of pids of custom kill commands.
-ExitedChildrenT ei::exited_children;// Set of processed SIGCHLD events
-pid_t           ei::self_pid;
-sigset_t        ei::sigchld_mask;   // Signal mask for SIGCHLD synchronization
+MapChildrenT     ei::children;       // Map containing all managed processes
+                                     // started by this port program.
+MapKillPidT      ei::transient_pids; // Map of pids of custom kill commands.
+ExitedChildrenT  ei::exited_children;// Set of processed SIGCHLD events
+MapGroupCleanupT ei::group_cleanups; // Map of pids pending group cleanup
+pid_t            ei::self_pid;
+sigset_t         ei::sigchld_mask;   // Signal mask for SIGCHLD synchronization
 
 //-------------------------------------------------------------------------
 // Local Functions
