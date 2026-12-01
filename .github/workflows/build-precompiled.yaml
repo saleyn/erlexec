@@ -84,23 +84,24 @@ jobs:
       - name: Build exec-port (Linux/macOS)
         if: matrix.os != 'windows'
         run: |
-          cd c_src
           make clean
           make
-          echo "Build complete at $(pwd)"
-          ls -lah exec-port || true
-          file exec-port || true
+          echo "Build complete, priv/exec-port:"
+          ls -lah priv/exec-port || true
+          file priv/exec-port || true
 
       - name: Build exec-port (Windows)
         if: matrix.os == 'windows'
         shell: msys2 {0}
+        env:
+          CC: gcc
+          CXX: g++
         run: |
-          cd c_src
           make clean
           make
-          echo "Build complete at $(pwd)"
-          ls -lah exec-port.exe || ls -lah exec-port || true
-          file exec-port.exe || file exec-port || true
+          echo "Build complete, priv/exec-port:"
+          ls -lah priv/exec-port.exe || ls -lah priv/exec-port || true
+          file priv/exec-port.exe || file priv/exec-port || true
 
       - name: Prepare artifact
         if: matrix.os != 'windows'
