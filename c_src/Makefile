@@ -127,7 +127,7 @@ CXXFLAGS   += $(ADD_FLAGS) $(ERL_CXXFLAGS)
 LDFLAGS    += $(ERL_LDFLAGS) -lei
 
 SRC_DIR     = $(CURDIR)
-EXE_OUTPUT ?= $(BASEDIR)/priv/$(MARCH)/exec-port
+EXE_OUTPUT ?= $(BASEDIR)/priv/exec-port
 EXE_DIR    := $(dir $(EXE_OUTPUT))
 
 SOURCES    := $(wildcard *.c*)
@@ -164,7 +164,7 @@ $(EXE_OUTPUT): $(OBJECTS) $(EXE_DIR)
 	$(CXX) $(OBJECTS) $(LDFLAGS) -o $@
 
 $(EXE_DIR):
-	mkdir -p $(BASEDIR)/priv/$(MARCH)/
+	mkdir -p $(BASEDIR)/priv/
 
 %.o: %.cpp
 	$(COMPILE_CPP) $(OUTPUT_OPTION) $<

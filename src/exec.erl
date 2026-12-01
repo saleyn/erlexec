@@ -993,25 +993,14 @@ default(portexe) ->
       error_logger:warning_msg("Priv directory not available", []),
       "";
     Priv ->
-      % Find all ports using wildcard for resiliency
-      case filelib:wildcard("*/exec-port", Priv) of
-        [Port] ->
-          % Exactly one match, use it as is (could be wrong arch)
-          filename:join([Priv, Port]);
-        [] ->
-          error_logger:warning_msg("No exec-port files found in ~p directory", [Priv]),
-          "";
-        Ports ->
-          % More than one match: try to find one matching system architecture
-          Arch = erlang:system_info(system_architecture),
-          % Check if the Path contains Arch as a subdirectory component
-          case [P || P <- Ports, string:str(P, Arch) > 0] of
-            [Match] ->
-              filename:join([Priv, Match]);
-            _ ->
-              error_logger:warning_msg("Multiple exec-port files found but none match architecture ~s", [Arch]),
-              ""
-          end
+      % Look for exec-port in the priv directory
+      PortPath = filename:join(Priv, "exec-port"),
+      case filelib:is_file(PortPath) of
+        true ->
+          PortPath;
+        false ->
+          error_logger:warning_msg("exec-port not found at ~s", [PortPath]),
+          ""
       end
   end;
 default(valgrind) ->
@@ -2497,85 +2486,42 @@ default_portexe_invalid_file_test_() ->
         end)
     end}.
 
-default_portexe_invalid_parent_dir_test_() ->
+default_portexe_found_test_() ->
   Priv = code:priv_dir(erlexec),
   BinFile = filename:join(Priv, "exec-port"),
-  ArchDir = filename:join(Priv, "only-arch"),
-  RandomFile = filename:join(ArchDir, "random-file"),
 
   {setup,
       fun() ->
           ok = backup_dir(Priv),
           ok = file:make_dir(Priv),
-          ok = file:make_dir(ArchDir),
-          ok = file:write_file(BinFile, <<>>),
-          ok = file:write_file(RandomFile, <<>>)
-      end,
-      fun(_) ->
-          ok = delete_files([BinFile, RandomFile]),
-          ok = delete_dirs([ArchDir, Priv]),
-          ok = restore_backup_dir(Priv)
-      end,
-      fun() ->
-          without_error_logger(fun() ->
-              {ok, Entries} = file:list_dir(Priv),
-              ?assertEqual(["exec-port", "only-arch"], lists:sort(Entries)),
-              ?assertMatch("", exec:default(portexe))
-                                end)
-      end}.
-
-default_portexe_single_execport_file_test_() ->
-  Priv = code:priv_dir(erlexec),
-  ArchDir = filename:join(Priv, "only-arch"),
-  BinFile = filename:join(ArchDir, "exec-port"),
-
-  {setup,
-      fun() ->
-          ok = backup_dir(Priv),
-          ok = file:make_dir(Priv),
-          ok = file:make_dir(ArchDir),
           ok = file:write_file(BinFile, <<>>)
       end,
       fun(_) ->
           ok = delete_files([BinFile]),
-          ok = delete_dirs([ArchDir, Priv]),
+          ok = delete_dirs([Priv]),
           ok = restore_backup_dir(Priv)
       end,
       fun() ->
           without_error_logger(fun() ->
-              {ok, Entries} = file:list_dir(Priv),
-              ?assertEqual(["only-arch"], Entries),
-              ?assert(lists:suffix("/priv/only-arch/exec-port", exec:default(portexe)))
+              ?assert(lists:suffix("/priv/exec-port", exec:default(portexe)))
                                 end)
       end}.
 
-default_portexe_multiple_portexec_files_test_() ->
+default_portexe_not_found_test_() ->
   Priv = code:priv_dir(erlexec),
-  Arch = erlang:system_info(system_architecture),
-  ArchDir = filename:join(Priv, Arch),
-  OtherArchDir = filename:join(Priv, "unknown-arch"),
-  BinFile = filename:join(ArchDir, "exec-port"),
-  OtherBinFile = filename:join(OtherArchDir, "exec-port"),
 
   {setup,
       fun() ->
           ok = backup_dir(Priv),
-          ok = file:make_dir(Priv),
-          ok = file:make_dir(ArchDir),
-          ok = file:make_dir(OtherArchDir),
-          ok = file:write_file(BinFile, <<>>),
-          ok = file:write_file(OtherBinFile, <<>>)
+          ok = file:make_dir(Priv)
       end,
       fun(_) ->
-          ok = delete_files([BinFile, OtherBinFile]),
-          ok = delete_dirs([ArchDir, OtherArchDir, Priv]),
+          ok = delete_dirs([Priv]),
           ok = restore_backup_dir(Priv)
       end,
       fun() ->
           without_error_logger(fun() ->
-              {ok, Entries} = file:list_dir(Priv),
-              ?assertEqual(lists:sort([Arch, "unknown-arch"]), lists:sort(Entries)),
-              ?assert(lists:suffix("/priv/" ++ Arch ++ "/exec-port", exec:default(portexe)))
+              ?assertEqual("", exec:default(portexe))
                                 end)
       end}.
 

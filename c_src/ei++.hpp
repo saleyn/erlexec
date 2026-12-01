@@ -41,6 +41,12 @@
 */
 #pragma once
 
+// Pre-emptively undefine Windows macros before including ei.h (which pulls in windows.h on Windows)
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#endif
+
 #include <ei.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -55,6 +61,12 @@
 #endif
 #include <limits>
 #include <assert.h>
+
+// Undefine Windows macros that conflict with our enum names (second pass to be safe)
+#ifdef _WIN32
+#undef NOW
+#undef RELATIVE
+#endif
 
 #define NEW_FLOAT_EXT 'F'
 
