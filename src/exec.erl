@@ -89,11 +89,12 @@ versa.
 
 -define(TIMEOUT, 30000).
 -define(MAX_PACKET_SIZE, 16#FFFF - 200). % UINT16, and keep some bytes for the header (24 should be enough).
+-define(MAX_TRANS_ID, (1 bsl 27)).
 
 -record(state, {
   port,
   last_trans  = 0,            % Last transaction number sent to port
-  trans       = queue:new(),  % Queue of outstanding transactions sent to port
+  trans       = #{},          % Outstanding port requests keyed by transaction ID
   limit_users = [],           % Restricted list of users allowed to run commands
   registry,                   % Pids to notify when an OsPid exits
   debug       = false,
@@ -1143,15 +1144,18 @@ init([Options]) ->
 %%          {stop, Reason, Reply, State}   | (terminate/2 is called)
 %%          {stop, Reason, State}            (terminate/2 is called)
 %%----------------------------------------------------------------------
-handle_call({port, Instruction}, From, #state{last_trans=Last} = State) ->
+handle_call({port, Instruction}, From, #state{last_trans=Last, trans=Pending} = State) ->
   try is_port_command(Instruction, element(1, From), State) of
   {ok, Term} ->
     erlang:port_command(State#state.port, term_to_binary({0, Term})),
     {reply, ok, State};
+  {ok, _, _, _, _} when map_size(Pending) =:= ?MAX_TRANS_ID ->
+    {reply, {error, too_many_transactions}, State};
   {ok, Term, Link, Sync, PidOpts} ->
-    Next = next_trans(Last),
+    Next = next_trans(Last, Pending),
     erlang:port_command(State#state.port, term_to_binary({Next, Term})),
-    {noreply, State#state{trans = queue:in({Next, From, Link, Sync, PidOpts}, State#state.trans)}}
+    Requests = Pending#{Next => {From, Link, Sync, PidOpts}},
+    {noreply, State#state{last_trans=Next, trans=Requests}}
   catch _:{error, Why} ->
     {reply, {error, Why}, State}
   end;
@@ -1185,14 +1189,14 @@ handle_info({Port, {data, Bin}}, #state{port=Port, debug=Debug} = State) ->
   debug(Debug, "~w got msg from port: ~p\n", [?MODULE, Msg]),
   case Msg of
   {N, Reply} when N =/= 0 ->
-    case get_transaction(State#state.trans, N) of
-      {true, {Pid,_} = From, MonType, Sync, PidOpts, Q} ->
+    case maps:take(N, State#state.trans) of
+      {{{Pid,_} = From, MonType, Sync, PidOpts}, Pending} ->
         NewReply = maybe_add_monitor(Reply, Pid, MonType, Sync, PidOpts, Debug),
-        gen_server:reply(From, NewReply);
-      {false, Q} ->
-        ok
-      end,
-    {noreply, State#state{trans=Q}};
+        gen_server:reply(From, NewReply),
+        {noreply, State#state{trans=Pending}};
+      error ->
+        {noreply, State}
+    end;
   {0, {Stream, OsPid, Data}} when Stream =:= stdout; Stream =:= stderr ->
     send_to_ospid_owner(OsPid, {Stream, Data}),
     {noreply, State};
@@ -1240,6 +1244,15 @@ handle_info(_Info, State) ->
 %% Purpose: Convert process state when code is changed
 %% Returns: {ok, NewState}
 %%----------------------------------------------------------------------
+code_change(_OldVsn, #state{trans=Q} = State, _Extra) when not is_map(Q) ->
+  Outstanding = queue:to_list(Q),
+  Pending = maps:from_list([{Id, {From, Link, Sync, Opts}} ||
+                            {Id, From, Link, Sync, Opts} <- Outstanding]),
+  %% Calls issued with duplicate IDs must drain before upgrading.
+  case map_size(Pending) =:= length(Outstanding) of
+    true  -> {ok, State#state{trans=Pending}};
+    false -> {error, duplicate_transaction_ids}
+  end;
 code_change(_OldVsn, State, _Extra) ->
   {ok, State}.
 
@@ -1496,18 +1509,6 @@ do_unlink_ospid(Pid, _Reason, State) ->
       erlang:port_command(State#state.port, term_to_binary({0, {stop, OsPid}}));
     _ ->
       ok
-  end.
-
-get_transaction(Q, I) ->
-  get_transaction(Q, I, Q).
-get_transaction(Q, I, OldQ) ->
-  case queue:out(Q) of
-    {{value, {I, From, LinkType, Sync, PidOpts}}, Q2} ->
-      {true, From, LinkType, Sync, PidOpts, Q2};
-    {empty, _} ->
-      {false, OldQ};
-    {_, Q2} ->
-      get_transaction(Q2, I, OldQ)
   end.
 
 is_port_command({{run, Cmd, Options}, Link, Sync}, Pid, State) ->
@@ -1813,10 +1814,12 @@ is_byte(V)  -> V >= 0 andalso V =< 255.
 is_mode(V)  -> is_boolean(V) orelse V==0 orelse V==1.
 is_speed(V) -> is_integer(V) andalso V >= 0.
 
-next_trans(I) when I =< 134217727 ->
-  I+1;
-next_trans(_) ->
-  1.
+next_trans(Last, Pending) ->
+  Next = (Last rem ?MAX_TRANS_ID) + 1,
+  case maps:is_key(Next, Pending) of
+    true  -> next_trans(Next, Pending);
+    false -> Next
+  end.
 
 print(Stream, OsPid, Data) ->
   io:format("Got ~w from ~w: ~p\n", [Stream, OsPid, Data]).
@@ -1914,6 +1917,51 @@ temp_file() ->
   {I1, I2, I3}  = erlang:timestamp(),
   filename:join(Dir, io_lib:format("exec_temp_~w_~w_~w", [I1, I2, I3])).
 
+port_reply_order_test() ->
+  Port = open_port({spawn_executable, os:find_executable("cat")}, [binary, {packet, 2}]),
+  try
+    Request = fun(Command, State) ->
+      Ref = make_ref(),
+      {noreply, NextState} = handle_call({port, Command}, {self(), Ref}, State),
+      receive
+        {Port, {data, Bin}} ->
+          {Id, Command} = binary_to_term(Bin),
+          {Id, Ref, NextState}
+      after 1000 ->
+        error(port_request_timeout)
+      end
+    end,
+    Reply = fun(Id, Value, State) ->
+      handle_info({Port, {data, term_to_binary({Id, Value})}}, State)
+    end,
+    {ListId, ListRef, S1} = Request({list}, #state{port=Port}),
+    {StopId, StopRef, S2} = Request({stop, 42}, S1),
+    ?assertNotEqual(ListId, StopId),
+    {noreply, S3} = Reply(StopId, ok, S2),
+    ?receivePattern({StopRef, ok}, 0),
+    ?assertEqual({noreply, S3}, Reply(StopId, ok, S3)),
+    {noreply, _} = Reply(ListId, [42], S3),
+    ?receivePattern({ListRef, [42]}, 0)
+  after
+    port_close(Port)
+  end.
+
+port_transaction_wrap_test() ->
+  ?assertEqual(?MAX_TRANS_ID, next_trans(?MAX_TRANS_ID - 1, #{})),
+  ?assertEqual(1, next_trans(?MAX_TRANS_ID, #{})),
+  ?assertEqual(3, next_trans(?MAX_TRANS_ID, #{1 => pending, 2 => pending})).
+
+port_transaction_upgrade_test() ->
+  From = {self(), make_ref()},
+  Entry = {1, From, monitor, false, []},
+  Old = #state{trans=queue:from_list([Entry])},
+  ?assertEqual({ok, #state{}}, code_change(old, #state{trans=queue:new()}, [])),
+  ?assertEqual({ok, Old#state{trans=#{1 => {From, monitor, false, []}}}},
+               code_change(old, Old, [])),
+  Other = {1, {self(), make_ref()}, link, false, []},
+  ?assertEqual({error, duplicate_transaction_ids},
+               code_change(old, Old#state{trans=queue:in(Other, Old#state.trans)}, [])).
+
 exec_test_() ->
   {setup,
     fun() ->
@@ -1948,6 +1996,7 @@ exec_test_() ->
       ?tt(test_redirect_stdin()),
       ?tt(test_env()),
       ?tt(test_kill_timeout()),
+      ?tt(test_repeated_stop()),
       ?tt(test_setpgid()),
       ?tt(test_kill_group_with_arbitrary_group()),
       ?tt(test_kill_group_with_nonzero_group()),
@@ -2179,6 +2228,29 @@ test_kill_timeout() ->
   timer:sleep(50),
   %exec:debug(_OldDebug),
   ?receivePattern({'DOWN', I2, process, P2, normal}, 5000).
+
+test_repeated_stop() ->
+  case {os:type(), os:find_executable("cc")} of
+    {{unix, _}, Cc} when is_list(Cc) ->
+      Helper = temp_file(),
+      Source = filename:join([code:priv_dir(erlexec), "test", "defer_reap.c"]),
+      ok = compile_c_helper(Cc, [], Helper, Source),
+      Parent = open_port({spawn_executable, Helper}, [{line, 32}, exit_status]),
+      try
+        OsPid = receive {Parent, {data, {eol, Line}}} -> list_to_integer(Line)
+                after 2000 -> error(child_pid_timeout)
+                end,
+        {ok, _, OsPid} = manage(OsPid, [{kill_timeout, 0}]),
+        %% The parent retains the PID through SIGTERM, SIGKILL and a further stop.
+        lists:foreach(fun(_) -> ?assertEqual(ok, stop(OsPid)) end, lists:seq(1, 3)),
+        port_command(Parent, "\n"),
+        ?receivePattern({Parent, {exit_status, 0}}, 2000)
+      after
+        Parent ! {self(), close},
+        file:delete(Helper)
+      end;
+    _ -> ok
+  end.
 
 test_setpgid() ->
   % Cmd given as string

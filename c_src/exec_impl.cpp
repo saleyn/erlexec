@@ -1327,8 +1327,10 @@ int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
 {
   bool use_kill = false;
 
-  if (ci.sigkill)     // Kill signal already sent
+  if (ci.sigkill) {   // Kill signal already sent
+    if (notify) send_ok(transId);
     return 0;
+  }
 
   if (ci.kill_cmd_pid > 0 || ci.sigterm) {
     // There was already an attempt to kill it.
