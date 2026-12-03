@@ -1581,7 +1581,11 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
         isTerminated = 1;
         return -1;
       }
-      erase_child(i);
+      // Don't erase the child yet if group cleanup is in progress.
+      // The SIGKILL escalation check in check_child() needs the CmdInfo
+      // to track the cleanup deadline and escalate if necessary.
+      if (!i->second.grp_clean_sigterm)
+        erase_child(i);
     } else if ((j = transient_pids.find(it->first)) != transient_pids.end()) {
       // the pid is one of the custom 'kill' commands started by us.
       // If the cmd that was intended to be killed by this pid still exists
@@ -1597,6 +1601,27 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
     }
 
     it = exited_children.erase(it);
+  }
+
+  // Erase group leaders that are pending cleanup but all their group members have exited
+  for (auto it = children.begin(); it != children.end(); ) {
+    if (it->second.grp_clean_sigterm && it->second.kill_group) {
+      // Check if any other processes in this group are still running
+      bool has_members = false;
+      int leader_gid = it->second.cmd_gid;
+      for (const auto& child : children) {
+        if (child.first != it->first && child.second.cmd_gid == leader_gid) {
+          has_members = true;
+          break;
+        }
+      }
+      // If SIGKILL was sent and all group members are gone, erase the leader
+      if (!has_members && it->second.grp_clean_sigkill) {
+        it = children.erase(it);
+        continue;
+      }
+    }
+    ++it;
   }
 
   return 0;
@@ -1661,6 +1686,8 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
           pid, cmd.cmd_gid);
       erl_exec_kill(-(cmd.cmd_gid), SIGKILL, SRCLOC);
       cmd.grp_clean_sigkill = true;
+      // Extend deadline to allow SIGKILL to take effect
+      cmd.grp_clean_deadline.set(now, 1);
     }
 
     // Wall-clock watchdog: kill the process if it has run longer than its

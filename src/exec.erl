@@ -1323,7 +1323,13 @@ wait_for_ospid_exit(OsPid, Pid, OutAcc, ErrAcc) ->
     {'DOWN', OsPid, process, Pid, noproc} ->
       {ok, sync_res(OutAcc, ErrAcc)};
     {'DOWN', OsPid, process, Pid, {exit_status,_}=R} ->
-      {error, [R | sync_res(OutAcc, ErrAcc)]}
+      {error, [R | sync_res(OutAcc, ErrAcc)]};
+    {'DOWN', OsPid, process, Pid, Reason} ->
+      {error, [Reason | sync_res(OutAcc, ErrAcc)]}
+  after 30000 ->
+    % Timeout waiting for process to exit - likely a deadlock or stuck process
+    % Return error instead of throwing to allow caller to handle gracefully
+    {error, timeout}
   end.
 
 sync_res([], []) -> [];
@@ -2284,6 +2290,8 @@ test_kill_group_sigkill_escalation() ->
   % This test creates a group leader that immediately exits (triggering group cleanup)
   % and a group member that sleeps longer. The group member should be killed by
   % SIGKILL if it ignores SIGTERM (using short kill_timeout for quick test).
+  % Regression test for issue #213: kill_group reports normal before process group exits
+  % when group members ignore SIGTERM.
   {ok, P0, GID} = exec:run("sleep 1",  [{group, 0}, kill_group, {kill_timeout, 1}, monitor]),
   {ok, P1, _}   = exec:run("sleep 10", [{group, GID}, {kill_timeout, 1}, monitor]),
   % P0 should exit after sleep 1
