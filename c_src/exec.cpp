@@ -810,7 +810,9 @@ void initialize(int userid, bool use_alt_fds, bool is_root, bool requested_root)
   DEBUG(debug, "Initializing: uid=%d, userid=%d%s%s%s",
       getuid(), userid, is_root ? " is-root":"",
       requested_root ? " requested-root":"",
-      #if defined(USE_POLL) && USE_POLL
+      #if defined(USE_EPOLL) && USE_EPOLL
+      ", use-epoll=1"
+      #elif defined(USE_POLL) && USE_POLL
       ", use-poll=1"
       #else
       ""

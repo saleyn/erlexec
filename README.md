@@ -80,6 +80,7 @@ and is considered stable.
   - [Usage](#usage)
     - [Erlang: import as a dependency](#erlang-import-as-a-dependency)
     - [Elixir: import as a dependency](#elixir-import-as-a-dependency)
+  - [Precompiled Binaries](#precompiled-binaries)
   - [Building From Source](#building-from-source)
   - [License](#license)
   - [Architecture](#architecture)
@@ -170,7 +171,15 @@ end
 
 ## Precompiled Binaries
 
-Erlexec ships with precompiled `exec-port` binaries for popular platforms. When you build erlexec, the system automatically attempts to download the precompiled binary for your platform, speeding up the build process significantly.
+Erlexec ships with precompiled `exec-port` binaries for popular platforms. When erlexec is built as a dependency of another project, the build downloads the precompiled binary for your platform, speeding up the build process significantly. Set `REBUILD_ERLEXEC` to build `exec-port` from source instead.
+
+| Build mode | `REBAR_BARE_COMPILER_OUTPUT_DIR` | `REBUILD_ERLEXEC` | Precompiled binary downloaded | Compiled from source |
+|---|---|---|---|---|
+| Plain `make` in the erlexec repository | not set | not set | ❌ | ✅ |
+| Dependency build | **must be set** | not set | ✅ | ❌ (only if the download fails) |
+| Dependency build with `REBUILD_ERLEXEC=1` | **must be set** | set | ❌ | ✅ |
+
+A dependency build is detected by `REBAR_BARE_COMPILER_OUTPUT_DIR`. rebar3 sets it when it builds erlexec as a dependency. Tools that don't use rebar3 must set it themselves for the download to run.
 
 **Supported platforms with precompiled binaries:**
 - Linux x86_64
@@ -179,7 +188,7 @@ Erlexec ships with precompiled `exec-port` binaries for popular platforms. When 
 - macOS ARM64 (Apple Silicon)
 - Windows x86_64
 
-If a precompiled binary is not available for your platform or network access is unavailable, the build system automatically falls back to compiling from source.
+If a precompiled binary is not available for your platform or network access is unavailable, a dependency build falls back to compiling from source.
 
 For more information, see [guides/precompiled-binaries.md](guides/precompiled-binaries.md), which covers:
 - How automatic downloads work
@@ -210,11 +219,18 @@ $ make
 
 # NOTE: for disabling optimized build of exec-port, do the following instead:
 $ OPTIMIZE=0 make
+
+# To build exec-port from source even as a dependency (skips the download):
+$ REBUILD_ERLEXEC=1 make
 ```
 
-By default port program's implementation uses `poll(2)` call for event
-demultiplexing. If you prefer to use `select(2)`, set the following environment
-variable:
+On Linux, port program's implementation uses the `epoll(7)` call for event
+demultiplexing. On other platforms it uses `poll(2)`. To use `poll(2)` on Linux, set the
+following environment variable:
+```bash
+$ USE_EPOLL=0 make
+```
+To use `select(2)` instead, set:
 ```bash
 $ USE_POLL=0 make
 ```

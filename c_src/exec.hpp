@@ -36,10 +36,19 @@ enum class FdType {
   CHILD_PROC
 };
 
-#if defined(USE_POLL) && USE_POLL > 0
-#include "poll_handler.hpp"
+#if defined(USE_EPOLL)  && USE_EPOLL > 0
+#  include "epoll_handler.hpp"
+#elif defined(USE_POLL) && USE_POLL  > 0
+#  include "poll_handler.hpp"
 #else
-#include "select_handler.hpp"
+#  include "select_handler.hpp"
+#endif
+
+// The handler is index-based (poll(2) and epoll(7)) rather than fd-based (select(2)).
+#if (defined(USE_EPOLL) && USE_EPOLL > 0) || (defined(USE_POLL) && USE_POLL > 0)
+#  define FD_HANDLER_INDEXED 1
+#else
+#  define FD_HANDLER_INDEXED 0
 #endif
 
 #include <assert.h>
@@ -64,9 +73,7 @@ enum class FdType {
 #include <optional>
 #include <sstream>
 
-#if defined(USE_POLL) && USE_POLL > 0
 #include <vector>
-#endif
 
 #if defined(__CYGWIN__) || defined(__WIN32) || defined(__APPLE__) \
    || (defined(__sun) && defined(__SVR4))
@@ -529,8 +536,8 @@ struct CmdInfo {
   int             dbg            = 0;           // Debug flag
   Queue           stdin_queue;
   bool            eof_arrived    = false;
-#if defined(USE_POLL) && USE_POLL  > 0
-  int             poll_fd_idx[3] = {-1,-1,-1};  // Indexes to the pollfd structure in the poll array
+#if FD_HANDLER_INDEXED
+  int             poll_fd_idx[3] = {-1,-1,-1};  // Indexes into the handler's list of fds (poll/epoll)
 #endif
 
   // delete default constructor, copy-ctor and assignment operator

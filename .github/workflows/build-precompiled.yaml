@@ -1,18 +1,22 @@
 name: Build Precompiled exec-port
 
+# Reusable: called from release.yaml before a version is tagged, so the binaries
+# are built from the exact commit that gets released. Can also be run manually.
 on:
-  workflow_run:
-    workflows: ["build"]
-    types: [completed]
-    branches: [master]
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      version:
-        description: "Version to build (optional; auto-detect if empty)"
+      ref:
+        description: "Commit to build (defaults to the calling workflow's commit)"
         required: false
         type: string
-  release:
-    types: [published]
+        default: ""
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit or branch to build (default: the branch selected in the UI)"
+        required: false
+        type: string
+        default: ""
 
 env:
   PLATFORMS: "linux-x86_64 linux-aarch64 macos-x86_64 macos-aarch64 windows-x86_64"
@@ -51,6 +55,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.ref || github.sha }}
 
       - name: Setup build environment (Linux)
         if: startsWith(matrix.runner, 'ubuntu-')
@@ -154,45 +159,3 @@ jobs:
           name: exec-port-${{ matrix.target }}
           path: exec-port-artifacts/
           retention-days: 7
-
-  create-release-artifacts:
-    name: Create release artifacts
-    runs-on: ubuntu-latest
-    needs: [build-exec-port]
-    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_run'
-
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          pattern: exec-port-*
-
-      - name: Prepare release artifacts
-        run: |
-          mkdir -p release-artifacts
-          for dir in artifacts/exec-port-*; do
-            if [ -d "$dir" ]; then
-              for file in "$dir"/*; do
-                if [ -f "$file" ]; then
-                  gzip -c "$file" > "release-artifacts/$(basename "$file").gz"
-                fi
-              done
-            fi
-          done
-          ls -lah release-artifacts/
-
-      - name: Upload to release
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v1
-        with:
-          files: release-artifacts/*
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Create release summary
-        run: |
-          echo "### Precompiled exec-port Binaries" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "Built for the following platforms:" >> $GITHUB_STEP_SUMMARY
-          find release-artifacts -type f -exec basename {} \; | sort | sed 's/^/- /' >> $GITHUB_STEP_SUMMARY

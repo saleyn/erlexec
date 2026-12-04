@@ -1,12 +1,11 @@
 name: Release
 
 on:
+  # Run after a successful push build on master. The precompiled exec-port binaries
+  # are built by the build-precompiled job below, before any tag is created.
   workflow_run:
     workflows: ["build"]
     types: [completed]
-    branches: [master]
-  pull_request:
-    types: [closed]
     branches: [master]
   workflow_dispatch:
     # Manual trigger for creating git tags and GitHub releases.
@@ -25,10 +24,10 @@ jobs:
   detect:
     name: Detect version bump
     runs-on: ubuntu-latest
+    # Only a successful push build of master, or a manual dispatch.
     if: >
       (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') ||
-      (github.event_name == 'pull_request' && github.event.pull_request.merged == true) ||
-       github.event_name == 'workflow_dispatch'
+      github.event_name == 'workflow_dispatch'
     outputs:
       should_tag: ${{ steps.resolve.outputs.should_tag }}
       version:    ${{ steps.resolve.outputs.version }}
@@ -46,15 +45,13 @@ jobs:
         env:
           EVENT_NAME:   ${{ github.event_name }}
           BUILT_SHA:    ${{ github.event.workflow_run.head_sha }}
-          MERGE_SHA:    ${{ github.event.pull_request.merge_commit_sha }}
           EVENT_SHA:    ${{ github.sha }}
           EXPECTED_VSN: ${{ github.event.inputs.version }}
         run: |
-          # The commit to release is the one that was built (workflow_run), merged (PR),
-          # or dispatched (manual).
+          # The commit to release is the one that was built (workflow_run) or the
+          # dispatched commit (manual).
           case "$EVENT_NAME" in
             workflow_run) COMMIT="$BUILT_SHA" ;;
-            pull_request) COMMIT="$MERGE_SHA" ;;
             *)            COMMIT="$EVENT_SHA" ;;
           esac
 
@@ -107,7 +104,7 @@ jobs:
             if [ "$OUTCOME" = "failure" ]; then
               echo "- **Result**: failed (see the Resolve release version step)"
             elif [ "$SHOULD_TAG" = "true" ]; then
-              echo "- **Result**: new version, will create tag ${VERSION} and release"
+              echo "- **Result**: new version, will build binaries, create tag ${VERSION} and release"
             elif [ -n "$VERSION" ]; then
               echo "- **Result**: tag ${VERSION} already exists, nothing to do"
             else
@@ -115,12 +112,21 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
+  build-precompiled:
+    # Builds exec-port for every platform from the commit being released. Runs before
+    # tagging, so a failed build leaves no tag behind.
+    name: Build precompiled exec-port
+    needs: [detect]
+    if: needs.detect.outputs.should_tag == 'true'
+    uses: ./.github/workflows/build-precompiled.yaml
+    with:
+      ref: ${{ needs.detect.outputs.commit }}
+
   create-tag:
     name: Create Tag
     runs-on: ubuntu-latest
-    needs: [detect]
+    needs: [detect, build-precompiled]
     if: needs.detect.outputs.should_tag == 'true'
-    environment: production
 
     steps:
       - name: Checkout code
@@ -157,9 +163,8 @@ jobs:
   create-github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [detect, create-tag]
+    needs: [detect, build-precompiled, create-tag]
     if: needs.detect.outputs.should_tag == 'true'
-    environment: production
     permissions:
       contents: write
 
@@ -169,6 +174,27 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ needs.detect.outputs.commit }}
+
+      - name: Download precompiled exec-port binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: exec-port-*
+          merge-multiple: true
+          path: exec-port-downloads
+
+      - name: Prepare precompiled exec-port release files
+        run: |
+          mkdir -p release-artifacts
+          shopt -s nullglob
+          FILES=(exec-port-downloads/exec-port-*)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            echo "ERROR: no exec-port binaries were built for this release"
+            exit 1
+          fi
+          for file in "${FILES[@]}"; do
+            gzip -c "$file" > "release-artifacts/$(basename "$file").gz"
+          done
+          ls -lah release-artifacts/
 
       - name: Get optional changelog entry
         id: changelog
@@ -195,6 +221,7 @@ jobs:
           tag_name: ${{ needs.detect.outputs.version }}
           body_path: ${{ steps.changelog.outputs.has_changelog == 'true' && 'changelog.txt' || '' }}
           generate_release_notes: ${{ steps.changelog.outputs.has_changelog != 'true' }}
+          files: release-artifacts/*
           draft: false
           prerelease: ${{ contains(needs.detect.outputs.version, 'alpha') || contains(needs.detect.outputs.version, 'beta') || contains(needs.detect.outputs.version, 'rc') }}
         env:
@@ -212,6 +239,7 @@ jobs:
             echo
             echo "- **Commit**: \`${COMMIT:0:7}\`"
             echo "- **Release notes**: $CHANGELOG"
+            echo "- **Binaries**: $(ls release-artifacts | paste -sd ' ' -)"
             if [ -n "$RELEASE_URL" ]; then
               echo "- **URL**: $RELEASE_URL"
             fi
@@ -351,3 +379,46 @@ jobs:
           done
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
+
+  cleanup-on-publish-failure:
+    # If the Hex.pm publish is rejected at the production approval, or fails, undo the
+    # tag and release created earlier in this run so that a rerun can start again.
+    name: Remove tag and release after failed Hex.pm publish
+    runs-on: ubuntu-latest
+    needs: [detect, create-github-release, publish-to-hex]
+    if: >
+      always() && needs.detect.outputs.should_tag == 'true' &&
+      (needs.publish-to-hex.result == 'failure' || needs.publish-to-hex.result == 'cancelled')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Delete GitHub release and tag
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          REPO:     ${{ github.repository }}
+          VERSION:  ${{ needs.detect.outputs.version }}
+        run: |
+          if gh release view "$VERSION" --repo "$REPO" >/dev/null 2>&1; then
+            gh release delete "$VERSION" --repo "$REPO" --yes
+            echo "Deleted GitHub release $VERSION"
+          else
+            echo "No GitHub release $VERSION to delete"
+          fi
+          if git ls-remote --tags "https://github.com/$REPO.git" "refs/tags/$VERSION" | grep -q .; then
+            gh api -X DELETE "repos/$REPO/git/refs/tags/$VERSION"
+            echo "Deleted tag $VERSION"
+          else
+            echo "No tag $VERSION to delete"
+          fi
+
+      - name: Summary
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+          RESULT:  ${{ needs.publish-to-hex.result }}
+        run: |
+          {
+            echo "### :wastebasket: Rolled back release $VERSION"
+            echo
+            echo "Hex.pm publish result was \`$RESULT\` (rejected or failed), so the tag and GitHub release were removed."
+          } >> "$GITHUB_STEP_SUMMARY"

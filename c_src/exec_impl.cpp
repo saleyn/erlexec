@@ -42,7 +42,7 @@ int ptsname_r(int fd, char* buf, size_t buflen) {
 //------------------------------------------------------------------------------
 // CmdInfo
 //------------------------------------------------------------------------------
-#if !defined(USE_POLL) || !USE_POLL
+#if !FD_HANDLER_INDEXED
 void CmdInfo::include_stream_fd(FdHandler &fdhandler)
 {
   for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {
@@ -73,9 +73,9 @@ void CmdInfo::process_stream_data(FdHandler &fdhandler)
     }
   }
 }
-#endif /* !defined(USE_POLL) */
+#endif /* !FD_HANDLER_INDEXED */
 
-#if defined(USE_POLL) && USE_POLL
+#if FD_HANDLER_INDEXED
 void CmdInfo::include_stream_fd(FdHandler &fdhandler)
 {
   for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {

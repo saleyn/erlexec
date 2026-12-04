@@ -11,8 +11,8 @@ USE_POLL  ?= 1
 
 UNAME_SYS := $(shell uname -s | tr 'A-Z' 'a-z')
 
-# When cross-compiling, the target OS may differ from the build host OS.
-# Derive TARGET_SYS from the cross compiler's target triplet if CROSS_COMPILE is set.
+# When cross-compiling, the target OS may differ from the build host OS. Derive
+# TARGET_SYS from the cross compiler's target triplet if CROSS_COMPILE is set.
 ifneq ($(CROSS_COMPILE),)
   TARGET_TRIPLET := $(shell $(CXX) -dumpmachine)
   ifneq ($(findstring linux,$(TARGET_TRIPLET)),)
@@ -33,10 +33,9 @@ endif
 # System type and C compiler/flags.
 
 # For cross building using erlang:system_info() does not work as rebar runs
-# using the build hosts Erlang runtime.
-# If CROSS_COMPILE environment variable is defined we are most likely running
-# in a cross environment. In this case use the architecture name reported by
-# the C++ compiler.
+# using the build hosts Erlang runtime. If CROSS_COMPILE environment variable is
+# defined we are most likely running in a cross environment. In this case use
+# the architecture name reported by the C++ compiler.
 ifeq ($(CROSS_COMPILE),)
   TARGET  := $(shell erl -noshell -noinput -eval 'io:format("~s\n", [erlang:system_info(system_architecture)]), halt(0).')
 else
@@ -51,6 +50,20 @@ endif
 MARCH ?= $(if $(filter x86_64 amd64,$(shell uname -m)),-march=x86-64-v2 -mtune=generic,)
 
 CXXFLAGS  += -std=c++17 -finline-functions -Wall -DHAVE_PTRACE -MMD $(MARCH)
+
+# I/O multiplexing. On Linux the default is epoll(7); USE_EPOLL=0 selects poll(2).
+# Elsewhere the default is poll(2). USE_POLL=0 selects select(2). epoll is used only when
+# USE_EPOLL is 1/true and the target is Linux.
+ifeq ($(UNAME_SYS),linux)
+  USE_EPOLL ?= 1
+else
+  USE_EPOLL ?= 0
+endif
+ifneq ($(and $(filter linux,$(UNAME_SYS)),$(filter 1 true,$(USE_EPOLL))),)
+  CXXFLAGS += -DUSE_EPOLL=1
+else
+  CXXFLAGS += -DUSE_EPOLL=0
+endif
 
 # By default use poll(2). If USE_POLL=0 is defined, use select(2):
 # Windows doesn't have poll(), so disable it on Windows (check for both mingw and windows)
@@ -136,10 +149,28 @@ COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 
 .PHONY: all clean info download-attempt copy-priv
 
-all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt $(EXE_OUTPUT) copy-priv
+# The precompiled exec-port is downloaded only when erlexec is built as a
+# dependency of another project (rebar3 sets REBAR_BARE_COMPILER_OUTPUT_DIR).
+# REBUILD_ERLEXEC forces a local source build and never downloads.
+DOWNLOAD_PRECOMPILED := $(if $(REBUILD_ERLEXEC),,$(if $(REBAR_BARE_COMPILER_OUTPUT_DIR),1,))
 
+all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt
+	+@if [ -n "$(DOWNLOAD_PRECOMPILED)" ] && [ -f "$(EXE_OUTPUT)" ]; then \
+	  echo "===> Using precompiled exec-port"; \
+	else \
+	  $(MAKE) $(EXE_OUTPUT) copy-priv; \
+	fi
+
+# When a download is requested, the old binary is removed first and the script
+# writes $(EXE_OUTPUT) only if the download succeeds. A failed download leaves
+# no binary, so all builds from source. make picks its targets before recipes
+# run, so the decision is made in the all recipe rather than with a
+# prerequisite.
 download-attempt:
-	$(CURDIR)/download-precompiled.sh || true
+	@if [ -n "$(DOWNLOAD_PRECOMPILED)" ]; then \
+	  rm -f "$(EXE_OUTPUT)"; \
+	  $(CURDIR)/download-precompiled.sh || true; \
+	fi
 
 clean:
 	rm -f $(EXE_OUTPUT) *.o *.d
