@@ -354,6 +354,10 @@ int main(int argc, char* argv[])
       // gets a chance to notice and stop it.
       if (!it.second.run_deadline.zero())
         wakeup = std::max(0.1, std::min(wakeup, it.second.run_deadline.diff(now)));
+      // Likewise, wake up in time to escalate a pending group cleanup to SIGKILL.
+      if (it.second.grp_clean_sigterm && !it.second.grp_clean_sigkill &&
+          !it.second.grp_clean_deadline.zero())
+        wakeup = std::max(0.1, std::min(wakeup, it.second.grp_clean_deadline.diff(now)));
     }
 
     if (terminated || wakeup < 0) break;

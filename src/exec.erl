@@ -2007,6 +2007,7 @@ exec_test_() ->
       ?tt(test_kill_group_with_arbitrary_group()),
       ?tt(test_kill_group_with_nonzero_group()),
       ?tt(test_kill_group_sigkill_escalation()),
+      ?tt(test_kill_group_sigkill_after_leader_exit()),
       ?tt(test_pty()),
       ?tt(test_pty_echo()),
       ?tt(test_pty_opts()),
@@ -2299,6 +2300,22 @@ test_kill_group_sigkill_escalation() ->
   % P1 should be killed (by SIGKILL if it doesn't respond to SIGTERM)
   % It's sleeping for 10 seconds but should die within ~2 seconds (1s sleep + 1s kill_timeout)
   ?receivePattern({'DOWN', _, process, P1, {exit_status, _}}, 5000).
+
+test_kill_group_sigkill_after_leader_exit() ->
+  % Regression test for issue #215: group cleanup must escalate to SIGKILL even though
+  % the group leader has already exited (and been reaped) by the time cleanup is pending.
+  % The leader exits cleanly on stdin input. The member ignores SIGTERM, so it can only
+  % be terminated by the SIGKILL escalation after kill_timeout.
+  {ok, Leader, GID} = exec:run(["/bin/sh", "-c", "read done; exit 0"],
+                               [stdin, monitor, kill_group, {group, 0}, {kill_timeout, 1}]),
+  {ok, Member, MPid} = exec:run(["/bin/sh", "-c", "trap '' TERM; echo ready; read done"],
+                                [stdin, stdout, monitor, {group, GID}, {kill_timeout, 1}]),
+  ?receivePattern({stdout, MPid, <<"ready\n">>}, 5000),
+  ?assertEqual(ok, exec:send(Leader, <<"done\n">>)),
+  ?receivePattern({'DOWN', _, process, Leader, normal}, 5000),
+  % Member must be reaped by SIGKILL (signal 9), not by a SIGTERM it ignores. Without the
+  % fix it stays alive indefinitely and the receive below times out.
+  ?receivePattern({'DOWN', _, process, Member, {exit_status, 9}}, 5000).
 
 test_pty() ->
   ?AssertMatch({error,[{exit_status,256},{stdout,[<<"not a tty\n">>]}]},

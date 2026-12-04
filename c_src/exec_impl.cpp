@@ -1603,7 +1603,10 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
     it = exited_children.erase(it);
   }
 
-  // Erase group leaders that are pending cleanup but all their group members have exited
+  // Erase group leaders that are pending cleanup once all their group members have exited.
+  // The leader has already been reaped and reported at this point (grp_clean_sigterm is only
+  // set on the exit path), so its entry has no further purpose. This must not depend on
+  // grp_clean_sigkill: members that exit on SIGTERM never trigger the SIGKILL escalation.
   for (auto it = children.begin(); it != children.end(); ) {
     if (it->second.grp_clean_sigterm && it->second.kill_group) {
       // Check if any other processes in this group are still running
@@ -1615,9 +1618,10 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
           break;
         }
       }
-      // If SIGKILL was sent and all group members are gone, erase the leader
-      if (!has_members && it->second.grp_clean_sigkill) {
-        it = children.erase(it);
+      if (!has_members) {
+        auto next = std::next(it);
+        erase_child(it);
+        it = next;
         continue;
       }
     }
@@ -1652,10 +1656,32 @@ static pid_t reap_pid(
 }
 
 //------------------------------------------------------------------------------
+//------------------------------------------------------------------------------
+// Escalate pending group cleanup to SIGKILL once its deadline has passed.
+//
+// This must run regardless of whether the group leader is still alive: by the time group
+// cleanup is pending the leader has normally been reaped, so a liveness probe on its pid
+// returns ESRCH, but group members may still be ignoring SIGTERM (see issue #215).
+static void check_group_cleanup_escalation(const TimeVal& now, pid_t pid, CmdInfo& cmd)
+{
+  if (cmd.grp_clean_sigterm && !cmd.grp_clean_sigkill &&
+      !cmd.grp_clean_deadline.zero() && cmd.grp_clean_deadline.diff(now) <= 0) {
+    DEBUG(debug, "PID %d: escalating group cleanup to SIGKILL (gid=%d)",
+        pid, cmd.cmd_gid);
+    erl_exec_kill(-(cmd.cmd_gid), SIGKILL, SRCLOC);
+    cmd.grp_clean_sigkill = true;
+    // Extend deadline to allow SIGKILL to take effect
+    cmd.grp_clean_deadline.set(now, 1);
+  }
+}
+
+//------------------------------------------------------------------------------
 void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
 {
   if (pid == self_pid)    // Safety check. Never kill itself
     return;
+
+  check_group_cleanup_escalation(now, pid, cmd);
 
   // Hardening against the dual-reap race: if a SIGCHLD-driven check_child_exit()
   // already recorded this pid's exit earlier in this same event-loop tick (or an
@@ -1676,18 +1702,6 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
     if (!cmd.deadline.zero() && cmd.deadline.diff(now) <= 0) {
       stop_child(cmd, 0, now, false);
       cmd.deadline.clear();
-    }
-
-    // Handle group cleanup escalation: if SIGTERM was sent to group members
-    // and the deadline has passed, escalate to SIGKILL.
-    if (cmd.grp_clean_sigterm && !cmd.grp_clean_sigkill &&
-        !cmd.grp_clean_deadline.zero() && cmd.grp_clean_deadline.diff(now) <= 0) {
-      DEBUG(debug, "PID %d: escalating group cleanup to SIGKILL (gid=%d)",
-          pid, cmd.cmd_gid);
-      erl_exec_kill(-(cmd.cmd_gid), SIGKILL, SRCLOC);
-      cmd.grp_clean_sigkill = true;
-      // Extend deadline to allow SIGKILL to take effect
-      cmd.grp_clean_deadline.set(now, 1);
     }
 
     // Wall-clock watchdog: kill the process if it has run longer than its
@@ -1722,7 +1736,10 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
       }
     }
   } else if (n < 0 && errno == ESRCH) {
-    add_exited_child(pid, -1);
+    // A leader retained for pending group cleanup has already had its exit reported
+    // (grp_clean_sigterm is set on the exit path), so don't report it again on every tick.
+    if (!cmd.grp_clean_sigterm)
+      add_exited_child(pid, -1);
   }
 }
 

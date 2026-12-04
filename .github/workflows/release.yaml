@@ -1,24 +1,34 @@
 name: Release
 
 on:
+  workflow_run:
+    workflows: ["build"]
+    types: [completed]
+    branches: [master]
+  pull_request:
+    types: [closed]
+    branches: [master]
   workflow_dispatch:
     # Manual trigger for creating git tags and GitHub releases.
     # Requires production environment confirmation.
     inputs:
       version:
-        description: "Version to release (leave empty to auto-detect latest from Hex.pm)"
+        description: "Expected version in src/erlexec.app.src (optional; must match if given)"
         required: false
         type: string
 
 env:
-  # Minimum age (in hours) of a version-bump commit before it gets tagged.
-  # Gives room for amended re-publishes of the same version on Hex.pm.
-  MIN_AGE_HOURS: 1
+  # Number of most-recent Hex.pm releases to keep active (not retire).
+  KEEP_RELEASES: 5
 
 jobs:
   detect:
-    name: Detect release version
+    name: Detect version bump
     runs-on: ubuntu-latest
+    if: >
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.merged == true) ||
+       github.event_name == 'workflow_dispatch'
     outputs:
       should_tag: ${{ steps.resolve.outputs.should_tag }}
       version:    ${{ steps.resolve.outputs.version }}
@@ -33,72 +43,77 @@ jobs:
 
       - name: Resolve release version
         id: resolve
+        env:
+          EVENT_NAME:   ${{ github.event_name }}
+          BUILT_SHA:    ${{ github.event.workflow_run.head_sha }}
+          MERGE_SHA:    ${{ github.event.pull_request.merge_commit_sha }}
+          EVENT_SHA:    ${{ github.sha }}
+          EXPECTED_VSN: ${{ github.event.inputs.version }}
         run: |
-          # Manual workflow_dispatch input takes precedence over auto-detection
-          MANUAL_VERSION="${{ github.event.inputs.version }}"
-          if [ -n "$MANUAL_VERSION" ]; then
-            echo "Using manually specified version: $MANUAL_VERSION"
-            VERSION="$MANUAL_VERSION"
-          else
-            # Check whether the latest version published to Hex.pm already has
-            # a matching git tag; if not, create one.
-            APP="erlexec"
+          # The commit to release is the one that was built (workflow_run), merged (PR),
+          # or dispatched (manual).
+          case "$EVENT_NAME" in
+            workflow_run) COMMIT="$BUILT_SHA" ;;
+            pull_request) COMMIT="$MERGE_SHA" ;;
+            *)            COMMIT="$EVENT_SHA" ;;
+          esac
 
-            # Releases are returned newest-first — pick the latest non-retired one.
-            VERSION=$(curl -fsS "https://hex.pm/api/packages/$APP" | \
-                        jq -r '.releases[].version' | \
-                        while read vsn; do \
-                          RETIRED=$(curl -fsS "https://hex.pm/api/packages/$APP/releases/$vsn" | \
-                          jq -r '.retirement.reason'); \
-                          if [ "$RETIRED" = "null" ]; then echo "$vsn"; break; fi; \
-                        done)
-          fi
+          # Version as declared in erlexec.app.src at that commit.
+          VERSION=$(git show "$COMMIT:src/erlexec.app.src" 2>/dev/null | \
+                    sed -nE '/\{vsn/{s/.*\{vsn,\s*"([^"]+)".*/\1/p; q}')
 
           if [ -z "$VERSION" ]; then
-            echo "Could not determine release version, skipping"
+            echo "ERROR: Could not read version from src/erlexec.app.src at $COMMIT"
             echo "should_tag=false" >> $GITHUB_OUTPUT
             exit 0
           fi
 
-          PUBLISHED="$VERSION"
+          if [ -n "$EXPECTED_VSN" ] && [ "$EXPECTED_VSN" != "$VERSION" ]; then
+            echo "ERROR: Requested version $EXPECTED_VSN does not match src/erlexec.app.src version $VERSION at $COMMIT"
+            exit 1
+          fi
 
-          if git tag -l "$PUBLISHED" | grep -q .; then
-            echo "Tag $PUBLISHED already exists, skipping"
-            echo "should_tag=false" >> $GITHUB_OUTPUT
+          echo "Found version $VERSION in src/erlexec.app.src at commit ${COMMIT:0:7}"
+
+          # A version is "bumped" when it has no tag yet. Once tagged, later runs are no-ops.
+          if git tag -l "$VERSION" | grep -q .; then
+            echo "Tag $VERSION already exists, skipping"
+            echo "version=$VERSION"  >> $GITHUB_OUTPUT
+            echo "commit=$COMMIT"    >> $GITHUB_OUTPUT
+            echo "should_tag=false"  >> $GITHUB_OUTPUT
             exit 0
           fi
 
-          # Find the commit that introduced this version in erlexec.app.src.
-          COMMIT=$(git log --format='%H' -- src/erlexec.app.src | \
-                   while read sha; do \
-                     VER=$(git show "$sha:src/erlexec.app.src" | sed -nE '/\{vsn/{s/.*\{vsn,\s*"([^"]+)".*/\1/p; q}'); \
-                     if [ "$VER" = "$PUBLISHED" ]; then echo $sha; break; fi; \
-                   done)
+          echo "Version $VERSION is not tagged yet, will create tag and release"
+          echo "version=$VERSION"  >> $GITHUB_OUTPUT
+          echo "commit=$COMMIT"    >> $GITHUB_OUTPUT
+          echo "should_tag=true"   >> $GITHUB_OUTPUT
 
-          if [ -z "$COMMIT" ]; then
-            echo "No commit on main introduces version $PUBLISHED, skipping"
-            echo "should_tag=false" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          # Only tag once the version-bump commit is at least MIN_AGE_HOURS old,
-          # to allow several amended Hex.pm releases of the same version before
-          # it gets tagged.
-          COMMIT_TS=$(git show -s --format=%ct "$COMMIT")
-          NOW_TS=$(date +%s)
-          AGE=$((NOW_TS - COMMIT_TS))
-          MIN_AGE=$((MIN_AGE_HOURS * 3600))
-
-          if [ "$AGE" -lt "$MIN_AGE" ]; then
-            echo "Commit $COMMIT for version $PUBLISHED is only $((AGE / 60)) minutes old, waiting for $((MIN_AGE / 3600)) hours"
-            echo "should_tag=false" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          echo "Found an untagged release in hex.pm for version $PUBLISHED (commit $COMMIT)"
-          echo "version=$PUBLISHED" >> $GITHUB_OUTPUT
-          echo "commit=$COMMIT"     >> $GITHUB_OUTPUT
-          echo "should_tag=true"    >> $GITHUB_OUTPUT
+      - name: Summary
+        if: always()
+        env:
+          SHOULD_TAG: ${{ steps.resolve.outputs.should_tag }}
+          VERSION:    ${{ steps.resolve.outputs.version }}
+          COMMIT:     ${{ steps.resolve.outputs.commit }}
+          EVENT:      ${{ github.event_name }}
+          OUTCOME:    ${{ steps.resolve.outcome }}
+        run: |
+          {
+            echo "### Release Version Detection"
+            echo
+            echo "- **Trigger**: $EVENT"
+            echo "- **Version**: ${VERSION:-_not found_}"
+            echo "- **Commit**: ${COMMIT:-_unknown_}"
+            if [ "$OUTCOME" = "failure" ]; then
+              echo "- **Result**: failed (see the Resolve release version step)"
+            elif [ "$SHOULD_TAG" = "true" ]; then
+              echo "- **Result**: new version, will create tag ${VERSION} and release"
+            elif [ -n "$VERSION" ]; then
+              echo "- **Result**: tag ${VERSION} already exists, nothing to do"
+            else
+              echo "- **Result**: no version found, nothing to do"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   create-tag:
     name: Create Tag
@@ -132,11 +147,21 @@ jobs:
           git tag "$VERSION" "$COMMIT"
           git push "$REMOTE" "$VERSION"
 
+          {
+            echo "### :bookmark: Tag created"
+            echo
+            echo "- **Tag**: \`$VERSION\`"
+            echo "- **Commit**: \`${COMMIT:0:7}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   create-github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
     needs: [detect, create-tag]
+    if: needs.detect.outputs.should_tag == 'true'
     environment: production
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout code
@@ -164,6 +189,7 @@ jobs:
           fi
 
       - name: Create Github Release ${{ needs.detect.outputs.version }}
+        id: release
         uses: softprops/action-gh-release@v1
         with:
           tag_name: ${{ needs.detect.outputs.version }}
@@ -175,10 +201,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Create Summary for Release ${{ needs.detect.outputs.version }}
+        env:
+          VERSION:   ${{ needs.detect.outputs.version }}
+          COMMIT:    ${{ needs.detect.outputs.commit }}
+          RELEASE_URL: ${{ steps.release.outputs.url }}
+          CHANGELOG: ${{ steps.changelog.outputs.has_changelog == 'true' && 'CHANGELOG.md' || 'generated release notes' }}
         run: |
-          VERSION="${{ needs.detect.outputs.version }}"
-          COMMIT="${{ needs.detect.outputs.commit }}"
-          echo "### :label: Created a tagged release \`$VERSION\` at \`${COMMIT:0:7}\`" >> $GITHUB_STEP_SUMMARY
+          {
+            echo "### :label: Created GitHub release \`$VERSION\`"
+            echo
+            echo "- **Commit**: \`${COMMIT:0:7}\`"
+            echo "- **Release notes**: $CHANGELOG"
+            if [ -n "$RELEASE_URL" ]; then
+              echo "- **URL**: $RELEASE_URL"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   publish-to-hex:
     name: Publish to Hex.pm
@@ -192,6 +229,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          # Publish exactly the tagged commit, not whatever master points to now.
+          ref: ${{ needs.detect.outputs.commit }}
 
       - name: Setup Rebar3
         uses: erlef/setup-beam@v1
@@ -232,6 +271,7 @@ jobs:
           fi
 
       - name: Publish to Hex.pm
+        id: publish
         if: steps.should_publish.outputs.publish != 'false'
         env:
           HEX_API_KEY: ${{ secrets.HEX_API_KEY }}
@@ -246,14 +286,38 @@ jobs:
             rebar3 hex publish --repo hexpm --yes
           fi
 
-      - name: Retire prior version
+      - name: Summary for Hex.pm publish
+        if: always()
+        env:
+          VERSION:   ${{ needs.detect.outputs.version }}
+          ACTION:    ${{ steps.should_publish.outputs.publish }}
+          OUTCOME:   ${{ steps.publish.outcome }}
+        run: |
+          case "$ACTION" in
+            true)    RESULT="published to Hex.pm" ;;
+            replace) RESULT="replaced on Hex.pm (was published within the last hour)" ;;
+            false)   RESULT="skipped (already published on Hex.pm and too old to replace)" ;;
+            *)       RESULT="not run (publish check did not complete)" ;;
+          esac
+          if [ "$OUTCOME" = "failure" ]; then RESULT="FAILED to publish to Hex.pm"; fi
+          {
+            echo "### :package: Hex.pm"
+            echo
+            echo "- **Package**: \`erlexec $VERSION\`"
+            echo "- **Result**: $RESULT"
+            echo "- **URL**: https://hex.pm/packages/erlexec/$VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retire prior versions
         if: steps.should_publish.outputs.publish != 'false'
         run: |
           set +e
           APP=$(sed -nE '/\{application/{s/.*\{application,\s*([a-z_]+)\s*,.*/\1/p; q}' src/erlexec.app.src)
 
-          # Releases are returned newest-first.
-          VSNS=$(curl -fsS "https://hex.pm/api/packages/$APP" | jq -r '.releases[].version')
+          # Releases are returned newest-first. Limit the list to the most recent
+          # KEEP_RELEASES + 5 versions so the retirement pass only evaluates a
+          # bounded recent window rather than the whole history.
+          VSNS=$(curl -fsS "https://hex.pm/api/packages/$APP" | jq -r '.releases[0:'"$((KEEP_RELEASES + 5))"'] | .[].version')
 
           if [ -z "$VSNS" ]; then
             echo "$APP: no releases were found on Hex"

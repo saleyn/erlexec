@@ -7,7 +7,6 @@ CXX       ?= g++
 ERL_CXXFLAGS ?= $(shell erl -noshell -noinput -eval 'io:format("-I~ts/erts-~ts/include -I~ts", [code:root_dir(), erlang:system_info(version), code:lib_dir(erl_interface, include)]), halt(0).')
 ERL_LDFLAGS  ?= $(shell erl -noshell -noinput -eval 'io:format("-L~ts", [code:lib_dir(erl_interface, lib)]), halt(0).')
 
-CXXFLAGS  += -std=c++17 -finline-functions -Wall -DHAVE_PTRACE -MMD
 USE_POLL  ?= 1
 
 UNAME_SYS := $(shell uname -s | tr 'A-Z' 'a-z')
@@ -44,6 +43,14 @@ else
   TARGET  := $(shell $(CXX) -dumpmachine)
 endif
 
+# CPU target for the optimised NIF. -march=native is not used: a NIF built on a
+# CI runner with AVX-512 can emit AVX-512 instructions, which crash (SIGILL) on
+# CPUs without AVX-512. On x86-64 the default is the x86-64-v2 baseline
+# (SSE4.2/POPCNT, no AVX), which runs on any x86-64 CPU from about 2009 on.
+# Override with GLAZER_MARCH=... (e.g. -march=x86-64-v3 for AVX2 machines only).
+MARCH ?= $(if $(filter x86_64 amd64,$(shell uname -m)),-march=x86-64-v2 -mtune=generic,)
+
+CXXFLAGS  += -std=c++17 -finline-functions -Wall -DHAVE_PTRACE -MMD $(MARCH)
 
 # By default use poll(2). If USE_POLL=0 is defined, use select(2):
 # Windows doesn't have poll(), so disable it on Windows (check for both mingw and windows)
@@ -85,14 +92,8 @@ HAVE_FORMAT ?= $(C20_FEATURES)
 HAVE_SRCLOC ?= $(C20_FEATURES)
 
 ifeq ($(TARGET_SYS),linux)
-  #ifeq ($(shell gcc -march=native -dM -E - </dev/null | awk '/__AVX2__/ { print $$3 }'),1)
-  #  CXXFLAGS += -mavx2
-  #else ifeq ($(shell gcc -march=native -dM -E - </dev/null | awk '/__AVX__/ { print $$3 }'),1)
-  #  CXXFLAGS += -mavx
-  #endif
-
   SYSROOT  := $(shell $(CXX) -print-sysroot)
-  CXXFLAGS += -DHAVE_SETRESUID -DHAVE_PIPE2 -DHAVE_WAIT4 $(X64)
+  CXXFLAGS += -DHAVE_SETRESUID -DHAVE_PIPE2 -DHAVE_WAIT4 $(X64) $(MARCH)
   # Check for Linux capability API (Install package: libcap-devel)
   ifneq ($(wildcard $(SYSROOT)/usr/include/sys/capability.h),)
     CXXFLAGS += -DHAVE_CAP
@@ -138,42 +139,19 @@ COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt $(EXE_OUTPUT) copy-priv
 
 download-attempt:
-	@echo "download-attempt: Checking for download-precompiled.sh at $(CURDIR)/download-precompiled.sh"
-	@ls -la "$(CURDIR)/download-precompiled.sh" 2>&1 || echo "download-attempt: Script not found in directory listing"
-	@if [ -f "$(CURDIR)/download-precompiled.sh" ]; then \
-		echo "download-attempt: Script found, attempting download..."; \
-		bash "$(CURDIR)/download-precompiled.sh" && echo "download-attempt: Successfully downloaded precompiled binary" || echo "download-attempt: Download failed or binary not available, will compile"; \
-	else \
-		echo "download-attempt: Script not found"; \
-	fi
+	$(CURDIR)/download-precompiled.sh || true
 
 clean:
 	rm -f $(EXE_OUTPUT) *.o *.d
 
 copy-priv:
-	@echo "copy-priv: TARGET=$(TARGET), EXE_OUTPUT=$(EXE_OUTPUT)"
-	@if [ -f "$(EXE_OUTPUT)" ]; then \
-	  echo "copy-priv: Binary exists at $(EXE_OUTPUT)"; \
-	  if [ "$(EXE_OUTPUT)" != "$(BASEDIR)/priv/exec-port" ] && [ "$(EXE_OUTPUT)" != "$(BASEDIR)/priv/exec-port.exe" ]; then \
-	    mkdir -p "$(BASEDIR)/priv/"; \
-	    cp -v "$(EXE_OUTPUT)" "$(BASEDIR)/priv/"; \
-	  else \
-	    echo "copy-priv: Binary already in $(BASEDIR)/priv/ directory"; \
-	  fi; \
-	else \
-	  echo "copy-priv: Binary NOT found at $(EXE_OUTPUT)"; \
+	@if [ -f "$(EXE_OUTPUT)" ] && \
+	    [ "$(EXE_OUTPUT)" != "$(BASEDIR)/priv/exec-port" ] && \
+      [ "$(EXE_OUTPUT)" != "$(BASEDIR)/priv/exec-port.exe" ]; \
+  then \
+	  mkdir -p "$(BASEDIR)/priv/"; \
+	  cp -v "$(EXE_OUTPUT)" "$(BASEDIR)/priv/"; \
 	fi
-	@case "$(or $(findstring mingw,$(TARGET)),$(findstring windows,$(TARGET)))" in \
-	  "") echo "copy-priv: Not Windows, skipping debug output" ;; \
-	  *)  echo "EXE_OUTPUT: $(EXE_OUTPUT)"; \
-	      echo "Contents of $(BASEDIR)/priv/:"; \
-	      ls -la "$(BASEDIR)/priv/" 2>/dev/null | grep -E "exec-port|^total" || echo "(exec-port not found)"; \
-	      echo "Contents of $(BASEDIR)/_build/default/lib/erlexec/priv/:"; \
-	      ls -la "$(BASEDIR)/_build/default/lib/erlexec/priv/" 2>/dev/null || echo "(directory not found)"; \
-	      echo "Contents of $(BASEDIR)/_build/test/lib/erlexec/priv/:"; \
-	      ls -la "$(BASEDIR)/_build/test/lib/erlexec/priv/" 2>/dev/null || echo "(directory not found)"; \
-	      ;; \
-	esac
 
 info:
 	@echo "SOURCES:    $(SOURCES)"
