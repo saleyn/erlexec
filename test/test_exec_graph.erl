@@ -10,6 +10,8 @@
 %%% - Doc-validation tests exercising examples from guides/graphs.md,
 %%%   so the guide can't silently drift from actual behavior.
 %%% @end
+%%%
+%%% @author Serge Aleynikov
 %%%-------------------------------------------------------------------
 -module(test_exec_graph).
 
