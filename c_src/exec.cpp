@@ -358,6 +358,10 @@ int main(int argc, char* argv[])
       // again once the post-SIGKILL grace period expires so the leader entry gets erased.
       if (it.second.grp_clean_sigterm && !it.second.grp_clean_deadline.zero())
         wakeup = std::max(0.1, std::min(wakeup, it.second.grp_clean_deadline.diff(now)));
+      // With notify_group_exit, poll until the group is empty. A member that exits on SIGTERM
+      // produces no SIGCHLD for this process, so the outcome would otherwise wait for the deadline.
+      if (it.second.grp_clean_sigterm && it.second.notify_grp_exit)
+        wakeup = std::max(0.1, std::min(wakeup, 0.1));
     }
 
     if (terminated || wakeup < 0) break;
@@ -552,7 +556,8 @@ bool process_command(bool is_err)
                               po.fanout_forced(STDOUT_FILENO),
                               po.fanout_forced(STDERR_FILENO),
                               po.timeout_ms(),
-                              po.want_stats()));
+                              po.want_stats(),
+                              po.notify_group_exit()));
         sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
         send_pid(transId, pid);
       }

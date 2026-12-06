@@ -319,6 +319,20 @@ Command options:
 - `kill_group`
   : At process exit kill the whole process group associated with this pid.
   The process group is obtained by the call to getpgid(3).
+- `notify_group_exit`
+  : Only valid together with `kill_group`; without it `run/2` fails with
+  `{error, notify_group_exit_requires_kill_group}`. Once the process group has been
+  cleaned up, the owner receives `{group_exit, GroupPgid, ok}` if the group is empty,
+  or `{group_exit, GroupPgid, timeout}` if a member is still alive after the SIGKILL
+  grace period (see `kill_timeout`). The leader's `'DOWN'` message is not delayed by
+  this option, so the group outcome arrives after `'DOWN'`, not before it.
+
+  This is opt-in rather than the default because it has a cost: the group is
+  polled until it is empty, and a `{group_exit, _, _}` message is sent to every
+  owner that set the option. Most `kill_group` users don't need to know when
+  cleanup finished, and making it the default would add that work and extra
+  mailbox messages to all of them. Set it only when the owner must know the
+  whole group is gone, for example before reusing a resource or removing a file.
 - `{timeout, Ms::non_neg_integer()}`
   : Wall-clock watchdog: kill the process (SIGTERM followed by SIGKILL after
   `kill_timeout` seconds, same escalation as `stop/1`) if it is still running
@@ -436,6 +450,7 @@ Command options:
   | {kill, KillCmd::string()|binary()}
   | {kill_timeout, Sec::non_neg_integer()}
   | kill_group
+  | notify_group_exit
   | {timeout, Ms::non_neg_integer()}
   | stats
   | {group, GID :: string()|binary() | integer()}
@@ -1212,6 +1227,14 @@ handle_info({Port, {data, Bin}}, #state{port=Port, debug=Debug} = State) ->
     end,
     send_to_ospid_owner(OsPid, {stats, StatsMap}),
     {noreply, State};
+  {0, {group_exit, OsPid, GroupPgid, Result}} ->
+    %% The process group of a kill_group command is empty (ok), or a member outlived the SIGKILL
+    %% grace period (timeout). See the notify_group_exit option.
+    case ets:take(exec_mon, {group_exit, OsPid}) of
+      [{_, Owner}] -> Owner ! {group_exit, GroupPgid, Result};
+      []           -> ok
+    end,
+    {noreply, State};
   {0, {exit_status, OsPid, Status}} ->
     debug(Debug, "Pid ~w exited with status: ~s{~w,~w}\n",
     [OsPid, if (((Status band 16#7F)+1) bsr 1) > 0 -> "signaled "; true -> "" end,
@@ -1345,6 +1368,12 @@ maybe_add_monitor({pid, OsPid}, Pid, MonType, Sync, PidOpts, Debug) when is_inte
   LWP  = spawn_link(fun() -> ospid_init(Pid, OsPid, MonType, Sync, Self, PidOpts, Debug) end),
   debug(Debug, "~w added monitor ~p for OsPid ~w", [?MODULE, LWP, OsPid]),
   ets:insert(exec_mon, [{OsPid, LWP}, {LWP, OsPid}]),
+  % Keyed by OsPid: the group outcome arrives after the leader's exit has removed the
+  % entries above, so the owner must be findable without them.
+  case lists:member(notify_group_exit, PidOpts) of
+    true  -> ets:insert(exec_mon, {{group_exit, OsPid}, Pid});
+    false -> ok
+  end,
   {ok, LWP, OsPid, Sync};
 maybe_add_monitor(Reply, _Pid, _MonType, _Sync, _PidOpts, _Debug) ->
   Reply.
@@ -1519,6 +1548,11 @@ do_unlink_ospid(Pid, _Reason, State) ->
 
 is_port_command({{run, Cmd, Options}, Link, Sync}, Pid, State) ->
   {PortOpts, Other} = check_cmd_options(Options, Pid, State, [], []),
+  % The group outcome is only produced by the kill_group cleanup, so refuse the other combination.
+  case lists:member(notify_group_exit, Other) andalso not lists:member(kill_group, PortOpts) of
+    true  -> throw({error, notify_group_exit_requires_kill_group});
+    false -> ok
+  end,
   %% If Cmd is a printable string, handle it as a unicode binary string.
   %% Otherwise if it is a list of strings, convert them to list of unicode binaries.
   Exe =
@@ -1632,6 +1666,10 @@ check_cmd_options([stats=H|T], Pid, State, PortOpts, OtherOpts) ->
   %% Deliver {stats, OsPid, StatsMap} (rusage + wall-clock duration) to the owner just
   %% before the final 'DOWN' exit notification.
   check_cmd_options(T, Pid, State, [H|PortOpts], OtherOpts);
+check_cmd_options([notify_group_exit=H|T], Pid, State, PortOpts, OtherOpts) ->
+  %% Deliver {group_exit, GroupPgid, ok | timeout} to the owner once the process group of a
+  %% kill_group command has emptied (ok), or a member outlived the SIGKILL grace period (timeout).
+  check_cmd_options(T, Pid, State, [H|PortOpts], [H|OtherOpts]);
 check_cmd_options([{nice, I}=H|T], Pid, State, PortOpts, OtherOpts) when is_integer(I), I >= -20, I =< 20 ->
   check_cmd_options(T, Pid, State, [H|PortOpts], OtherOpts);
 check_cmd_options([debug|T], Pid, State, PortOpts, OtherOpts) ->
@@ -2009,6 +2047,8 @@ exec_test_() ->
       ?tt(test_kill_group_sigkill_escalation()),
       ?tt(test_kill_group_sigkill_after_leader_exit()),
       ?tt(test_kill_group_sigkill_unmanaged_descendant()),
+      ?tt(test_notify_group_exit()),
+      ?tt(test_notify_group_exit_timeout()),
       ?tt(test_pty()),
       ?tt(test_pty_echo()),
       ?tt(test_pty_opts()),
@@ -2317,6 +2357,71 @@ test_kill_group_sigkill_after_leader_exit() ->
   % Member must be reaped by SIGKILL (signal 9), not by a SIGTERM it ignores. Without the
   % fix it stays alive indefinitely and the receive below times out.
   ?receivePattern({'DOWN', _, process, Member, {exit_status, 9}}, 5000).
+
+test_notify_group_exit() ->
+  % Regression test for issue #217: with notify_group_exit the owner learns when the whole
+  % process group of a kill_group command has gone. The leader's 'DOWN' still comes at once;
+  % the member ignores SIGTERM, so it is SIGKILLed after kill_timeout, and only then is
+  % {group_exit, GID, ok} delivered.
+  {ok, Leader, GID} = exec:run(["/bin/sh", "-c",
+                                "(trap '' TERM; exec sleep 30) & echo $!; read done; exit 0"],
+                               [stdin, stdout, monitor, kill_group, notify_group_exit,
+                                {group, 0}, {kill_timeout, 1}]),
+  DescPid = receive
+    {stdout, GID, Out} ->
+      list_to_integer(string:trim(binary_to_list(Out)))
+  after 5000 ->
+    error(descendant_pid_timeout)
+  end,
+  ok = exec:send(Leader, <<"done\n">>),
+  ?receivePattern({'DOWN', GID, process, Leader, normal}, 5000),
+  % The member is SIGKILLed, but if nothing reaps it (e.g. a CI container whose PID 1 does
+  % not wait for orphans) it stays a zombie and the group outcome is 'timeout'. Accept
+  % either outcome and check that the descendant is no longer running: 'ps' prints no
+  % state for a reaped process and 'Z' for a zombie. 'kill -0' would succeed on a zombie.
+  Result = receive
+    {group_exit, GID, R} -> R
+  after 5000 ->
+    error(group_exit_timeout)
+  end,
+  true = lists:member(Result, [ok, timeout]),
+  State = string:trim(os:cmd("ps -o stat= -p " ++ integer_to_list(DescPid) ++ " 2>/dev/null")),
+  true = (State =:= "") orelse (hd(State) =:= $Z),
+  ok.
+
+test_notify_group_exit_timeout() ->
+  % Regression test for issue #217: a group member that cannot be reaped (a zombie whose parent
+  % has left the group and never waits) keeps the group non-empty even after SIGKILL, so the
+  % owner gets {group_exit, GID, timeout} rather than ok. Needs perl or python3 to fork
+  % a child that exits without being waited for; skipped when neither is installed.
+  case zombie_member_command() of
+    none ->
+      ok;
+    Member ->
+      {ok, Leader, GID} = exec:run(["/bin/sh", "-c", Member],
+          [stdin, stdout, monitor, kill_group, notify_group_exit, {group, 0}, {kill_timeout, 1}]),
+      ?receivePattern({stdout, GID, _}, 5000),
+      timer:sleep(300),
+      ok = exec:send(Leader, <<"done\n">>),
+      ?receivePattern({'DOWN', GID, process, Leader, normal}, 5000),
+      ?receivePattern({group_exit, GID, timeout}, 10000)
+  end.
+
+% Shell command that leaves a zombie in the group: a forked child exits and is never
+% waited for, while its parent moves to its own process group and sleeps.
+zombie_member_command() ->
+  case os:find_executable("perl") of
+    false ->
+      case os:find_executable("python3") of
+        false ->
+          none;
+        _ ->
+          "python3 -c 'import os,time\nif os.fork()==0: os._exit(0)\nos.setpgrp()\ntime.sleep(5)' "
+          "& echo started; read done; exit 0"
+      end;
+    _ ->
+      "perl -e 'if (fork() == 0) { exit 0 } setpgrp(0, 0); sleep 5' & echo started; read done; exit 0"
+  end.
 
 test_kill_group_sigkill_unmanaged_descendant() ->
   % Regression test for issue #216: the group member is an unmanaged descendant forked by the

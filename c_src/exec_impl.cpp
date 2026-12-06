@@ -1622,6 +1622,13 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
                              !it->second.grp_clean_deadline.zero() &&
                              it->second.grp_clean_deadline.diff(now) <= 0;
       if (!group_alive || sigkill_expired) {
+        if (it->second.notify_grp_exit) {
+          // Group empty: ok. Still alive after the SIGKILL grace period: timeout.
+          if (send_group_exit_term(it->first, it->second.cmd_gid, group_alive) < 0) {
+            isTerminated = 1;
+            return -1;
+          }
+        }
         auto next = std::next(it);
         erase_child(it);
         it = next;
@@ -1894,6 +1901,23 @@ int send_pid_stats_term(pid_t pid, int64_t wall_ms, bool have_rusage, const stru
 }
 
 //------------------------------------------------------------------------------
+// {0, {group_exit, OsPid, GroupPgid, ok | timeout}}
+// Sent once the process group of a kill_group command has emptied (ok), or when a member
+// is still alive after the SIGKILL grace period (timeout). Erlang forwards it to the owner
+// when the command was started with notify_group_exit. See issue #217.
+int send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out)
+{
+  eis.reset();
+  eis.encodeTupleSize(2);
+  eis.encode(0);
+  eis.encodeTupleSize(4);
+  eis.encode(atom_t("group_exit"));
+  eis.encode(os_pid);
+  eis.encode(gid);
+  eis.encode(atom_t(timed_out ? "timeout" : "ok"));
+  return eis.write();
+}
+
 int send_ospid_output(int pid, const char* type, const char* data, int len)
 {
   eis.reset();
@@ -2063,7 +2087,7 @@ int CmdOptions::ei_decode(bool getcmd)
     CGROUP,     GRAPH_PLAN,        GRAPH_GROUP,
     STDOUT_FILES, STDERR_FILES,
     STDOUT_SIBLING_PIPES, STDERR_SIBLING_PIPES, STDIN_FROM_SIBLING,
-    TIMEOUT, STATS
+    TIMEOUT, STATS, NOTIFY_GROUP_EXIT
   } opt;
   const char* opts[] = {
     "stdin",      "stdout",            "stderr",
@@ -2074,7 +2098,7 @@ int CmdOptions::ei_decode(bool getcmd)
     "cgroup",     "graph_plan",        "graph_group",
     "stdout_files", "stderr_files",
     "stdout_sibling_pipes", "stderr_sibling_pipes", "stdin_from_sibling",
-    "timeout", "stats"
+    "timeout", "stats", "notify_group_exit"
   };
 
   bool seen_opt[sizeof(opts) / sizeof(char*)] = {false};
@@ -2289,13 +2313,13 @@ int CmdOptions::ei_decode(bool getcmd)
         break;
 
       case KILL_GROUP:
-        m_kill_group = true;
+        m_kill_grp = true;
         break;
 
       case GRAPH_GROUP:
         // Marks this task as part of a graph's process group: on *abnormal* exit only
         // (signaled, or non-zero exit code), kill the rest of the group. See CmdInfo::graph_group.
-        m_graph_group = true;
+        m_graph_grp = true;
         break;
 
       case NICE:
@@ -2698,6 +2722,11 @@ int CmdOptions::ei_decode(bool getcmd)
         // stats -- deliver {stats, OsPid, StatsMap} (rusage + wall-clock duration) to the
         // owner just before the final exit notification. See CmdInfo::want_stats.
         m_want_stats = true;
+        break;
+
+      case NOTIFY_GROUP_EXIT:
+        // Report the outcome of the process-group cleanup to the owner. See CmdInfo.
+        m_notify_grp_exit = true;
         break;
 
       default:

@@ -266,17 +266,20 @@ class CmdOptions {
   std::string             m_cd;
   std::string             m_kill_cmd;
   int                     m_kill_timeout = KILL_TIMEOUT_SEC;
-  int                     m_timeout_ms = -1; // wall-clock watchdog: kill if still running after
-                                              // this many ms since spawn; -1 = disabled. Distinct
-                                              // from m_kill_timeout, which only governs the
-                                              // SIGTERM->SIGKILL escalation *after* a stop/kill
-                                              // was already requested.
+  int                     m_timeout_ms = -1;    // wall-clock watchdog: kill if still running after
+                                                // this many ms since spawn; -1 = disabled. Distinct
+                                                // from m_kill_timeout, which only governs the
+                                                // SIGTERM->SIGKILL escalation *after* a stop/kill
+                                                // was already requested.
   bool                    m_want_stats = false; // deliver {stats, OsPid, StatsMap} (rusage +
-                                              // wall time) to the owner just before the final
-                                              // exit notification.
-  bool                    m_kill_group = false;
-  bool                    m_graph_group = false; // kill group on *abnormal* exit only (graph pipelines)
-  bool                    m_is_kill_cmd; // true if this represents a custom kill command
+                                                // wall time) to the owner just before the final
+                                                // exit notification.
+  bool                    m_notify_grp_exit = false; // deliver {group_exit, Pgid, ok | timeout}
+                                                // once the leader's process group has emptied
+                                                // (kill_group); see issue #217.
+  bool                    m_kill_grp = false;
+  bool                    m_graph_grp = false;  // kill group on *abnormal* exit only (graph pipelines)
+  bool                    m_is_kill_cmd;        // true if this represents a custom kill command
   MapEnv                  m_env;
   const char**            m_cenv = NULL;
   bool                    m_env_clear = false;
@@ -393,8 +396,9 @@ public:
   int           kill_timeout()        const { return m_kill_timeout;          }
   int           timeout_ms()          const { return m_timeout_ms;            }
   bool          want_stats()          const { return m_want_stats;            }
-  bool          kill_group()          const { return m_kill_group;            }
-  bool          graph_group()         const { return m_graph_group;           }
+  bool          notify_group_exit()   const { return m_notify_grp_exit;       }
+  bool          kill_group()          const { return m_kill_grp;              }
+  bool          graph_group()         const { return m_graph_grp;             }
   bool          is_kill_cmd()         const { return m_is_kill_cmd;           }
   int           group()               const { return m_group;                 }
   int           user()                const { return m_user;                  }
@@ -484,60 +488,62 @@ public:
 struct CmdInfo {
   using Queue = std::list<std::string>;
 
-  CmdArgsList     cmd;                          // Executed command
-  pid_t           cmd_pid;                      // Pid of the custom kill command
-  pid_t           cmd_gid;                      // Command's group ID
-  std::string     kill_cmd;                     // Kill command to use (default: use SIGTERM)
-  kill_cmd_pid_t  kill_cmd_pid   = -1;          // Pid of the command that <pid> is supposed to kill
-  ei::TimeVal     deadline;                     // Time when the <cmd_pid> is supposed to be killed using SIGTERM.
-  bool            sigterm = false;              // <true> if sigterm was issued.
-  bool            sigkill = false;              // <true> if sigkill was issued.
-  bool            timed_out = false;            // <true> if the kill was triggered by the {timeout, Ms}
+  CmdArgsList      cmd;                         // Executed command
+  pid_t            cmd_pid;                     // Pid of the custom kill command
+  pid_t            cmd_gid;                     // Command's group ID
+  std::string      kill_cmd;                    // Kill command to use (default: use SIGTERM)
+  kill_cmd_pid_t   kill_cmd_pid   = -1;         // Pid of the command that <pid> is supposed to kill
+  ei::TimeVal      deadline;                    // Time when the <cmd_pid> is supposed to be killed using SIGTERM.
+  bool             sigterm = false;             // <true> if sigterm was issued.
+  bool             sigkill = false;             // <true> if sigkill was issued.
+  bool             timed_out = false;           // <true> if the kill was triggered by the {timeout, Ms}
                                                 // watchdog (run_deadline), as opposed to an explicit
                                                 // exec:stop/1 or exec:kill/2 request. Used to avoid the
                                                 // exit-status-override-to-0 logic below (meant for
                                                 // explicit user-requested stops) misreporting a timeout
                                                 // kill as a normal/clean exit.
-  int             kill_timeout;                 // Pid shutdown interval in sec before it's killed with SIGKILL
-  bool            kill_group;                   // Indicates if at exit (any exit) the whole group needs to be killed
-  bool            grp_clean_sigterm = false;    // <true> if SIGTERM was sent to group during cleanup
-  bool            grp_clean_sigkill = false;    // <true> if SIGKILL was sent to group during cleanup
-  ei::TimeVal     grp_clean_deadline;           // Time when group is to be killed using SIGKILL
-  bool            graph_group = false;          // Indicates this pid is part of a graph's process group:
+  int              kill_timeout;                // Pid shutdown interval in sec before it's killed with SIGKILL
+  bool             kill_group;                  // Indicates if at exit (any exit) the whole group needs to be killed
+  bool             grp_clean_sigterm = false;   // <true> if SIGTERM was sent to group during cleanup
+  bool             grp_clean_sigkill = false;   // <true> if SIGKILL was sent to group during cleanup
+  ei::TimeVal      grp_clean_deadline;          // Time when group is to be killed using SIGKILL
+  bool             graph_group = false;         // Indicates this pid is part of a graph's process group:
                                                 // on *abnormal* exit only (signaled, or non-zero exit code),
                                                 // kill the rest of the group. Unlike kill_group, does NOT
                                                 // fire on normal (zero-exit-code) completion -- a graph
                                                 // pipeline's early stages are expected to finish before
                                                 // later ones.
-  int             success_code;                 // Exit code to use on success
-  bool            managed;                      // <true> if this pid is started externally, but managed by erlexec
-  int             stream_fd[3];                 // Pipe fd getting   process's stdin/stdout/stderr
+  int              success_code;                // Exit code to use on success
+  bool             managed;                     // <true> if this pid is started externally, but managed by erlexec
+  int              stream_fd[3];                // Pipe fd getting   process's stdin/stdout/stderr
   std::vector<int> fanout_fds[3];               // Extra destination fds for stdout/stderr fanout (index 0 unused).
                                                 // Opened at spawn time, written on every chunk alongside
                                                 // stream_fd (via ei::tee_buffer_to_many), closed once at reap.
                                                 // Independent of stream_fd's EOF/REDIRECT_CLOSE lifecycle.
-  bool            fanout_forced[3] = {false, false, false};  // For each stream, true if we
-                                                // forced a pipe into existence for fanout purposes, but the user
+  bool             fanout_forced[3] =           // For each stream, true if we
+                    {false, false, false};      // forced a pipe into existence for fanout purposes, but the user
                                                 // did NOT explicitly request that stream (e.g., stdout_files without stdout).
                                                 // When true, don't send data to Erlang via send_ospid_output.
-  ei::TimeVal     run_deadline;                 // Wall-clock watchdog deadline (zero = disabled). Set once
+  ei::TimeVal      run_deadline;                // Wall-clock watchdog deadline (zero = disabled). Set once
                                                 // at spawn time from the {timeout, Ms} option; independent
                                                 // of `deadline` above, which only tracks the post-stop
                                                 // SIGTERM->SIGKILL escalation window.
-  bool            want_stats = false;           // Deliver {stats, OsPid, StatsMap} to the owner just
+  bool             want_stats = false;          // Deliver {stats, OsPid, StatsMap} to the owner just
                                                 // before the final exit notification.
-  ei::TimeVal     start_time;                   // Spawn time; used to compute wall-clock duration for
+  bool             notify_grp_exit = false;     // Report the outcome of the group cleanup to the
+                                                // owner; see CmdOptions::m_notify_grp_exit.
+  ei::TimeVal      start_time;                  // Spawn time; used to compute wall-clock duration for
                                                 // the stats message regardless of rusage portability.
-  struct rusage   last_rusage{};                // Captured at reap time via wait4() when available and
+  struct rusage    last_rusage{};               // Captured at reap time via wait4() when available and
                                                 // want_stats is set; see HAVE_WAIT4 in exec_impl.cpp.
-  bool            have_rusage = false;          // True if last_rusage was actually populated (wait4()
+  bool             have_rusage = false;         // True if last_rusage was actually populated (wait4()
                                                 // succeeded on a platform that has it).
-  int             stdin_wr_pos   = 0;           // Offset of the unwritten portion of the head item of stdin_queue
-  int             dbg            = 0;           // Debug flag
-  Queue           stdin_queue;
-  bool            eof_arrived    = false;
+  int              stdin_wr_pos   = 0;          // Offset of the unwritten portion of the head item of stdin_queue
+  int              dbg            = 0;          // Debug flag
+  Queue            stdin_queue;
+  bool             eof_arrived    = false;
 #if FD_HANDLER_INDEXED
-  int             poll_fd_idx[3] = {-1,-1,-1};  // Indexes into the handler's list of fds (poll/epoll)
+  int              poll_fd_idx[3] = {-1,-1,-1}; // Indexes into the handler's list of fds (poll/epoll)
 #endif
 
   // delete default constructor, copy-ctor and assignment operator
@@ -560,7 +566,7 @@ struct CmdInfo {
       int _kill_timeout, bool _kill_group, int _debug, bool _graph_group = false,
       std::vector<int> _stdout_fanout_fds = {}, std::vector<int> _stderr_fanout_fds = {},
       bool _stdout_forced_for_fanout = false, bool _stderr_forced_for_fanout = false,
-      int _timeout_ms = -1, bool _want_stats = false)
+      int _timeout_ms = -1, bool _want_stats = false, bool _notify_group_exit = false)
     : cmd(_cmd)
     , cmd_pid(_cmd_pid)
     , cmd_gid(_cmd_gid)
@@ -571,6 +577,7 @@ struct CmdInfo {
     , success_code(_success_code)
     , managed(_managed)
     , want_stats(_want_stats)
+    , notify_grp_exit(_notify_group_exit)
     , dbg(_debug)
   {
     stream_fd[STDIN_FILENO]      = _stdin_fd;
@@ -671,6 +678,7 @@ int     send_ok(int transId, long value = -1);
 int     send_pid(int transId, pid_t pid);
 int     send_pid_status_term(const PidStatusT& stat);
 int     send_pid_stats_term(pid_t pid, int64_t wall_ms, bool have_rusage, const struct rusage& ru);
+int     send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out);
 int     send_error_str(int transId, bool asAtom, const char* fmt, ...);
 int     send_pid_list(int transId, const MapChildrenT& children);
 int     send_ospid_output(int pid, const char* type, const char* data, int len);
