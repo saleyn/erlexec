@@ -1656,7 +1656,6 @@ static pid_t reap_pid(
 }
 
 //------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
 // Escalate pending group cleanup to SIGKILL once its deadline has passed.
 //
 // This must run regardless of whether the group leader is still alive: by the time group
