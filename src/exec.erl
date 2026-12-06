@@ -2008,6 +2008,7 @@ exec_test_() ->
       ?tt(test_kill_group_with_nonzero_group()),
       ?tt(test_kill_group_sigkill_escalation()),
       ?tt(test_kill_group_sigkill_after_leader_exit()),
+      ?tt(test_kill_group_sigkill_unmanaged_descendant()),
       ?tt(test_pty()),
       ?tt(test_pty_echo()),
       ?tt(test_pty_opts()),
@@ -2316,6 +2317,48 @@ test_kill_group_sigkill_after_leader_exit() ->
   % Member must be reaped by SIGKILL (signal 9), not by a SIGTERM it ignores. Without the
   % fix it stays alive indefinitely and the receive below times out.
   ?receivePattern({'DOWN', _, process, Member, {exit_status, 9}}, 5000).
+
+test_kill_group_sigkill_unmanaged_descendant() ->
+  % Regression test for issue #216: the group member is an unmanaged descendant forked by the
+  % command itself (not started via a second exec:run call), so it is not tracked in erlexec's
+  % children map. It ignores SIGTERM and must still be SIGKILLed after kill_timeout once the
+  % leader exits.
+  {ok, Leader, GID} = exec:run(["/bin/sh", "-c",
+                                "(trap '' TERM; exec sleep 30) & echo $!; read done; exit 0"],
+                               [stdin, stdout, monitor, kill_group, {group, 0}, {kill_timeout, 1}]),
+  DescPid = receive
+    {stdout, GID, Out} ->
+      list_to_integer(string:trim(binary_to_list(Out)))
+  after 5000 ->
+    error(descendant_pid_timeout)
+  end,
+  ?assertEqual(ok, exec:send(Leader, <<"done\n">>)),
+  ?receivePattern({'DOWN', _, process, Leader, normal}, 5000),
+  Dead = wait_os_pid_dead(DescPid, 3000),
+  % Clean up the descendant if the fix is missing, so the test does not leave a sleeper behind.
+  Dead orelse os:cmd("kill -9 " ++ integer_to_list(DescPid) ++ " 2>/dev/null"),
+  ?assert(Dead).
+
+wait_os_pid_dead(OsPid, TimeoutMs) ->
+  Deadline = erlang:monotonic_time(millisecond) + TimeoutMs,
+  wait_os_pid_dead(OsPid, Deadline, erlang:monotonic_time(millisecond)).
+
+wait_os_pid_dead(OsPid, Deadline, Now) when Now >= Deadline ->
+  os_pid_dead(OsPid);
+wait_os_pid_dead(OsPid, Deadline, _Now) ->
+  case os_pid_dead(OsPid) of
+    true  -> true;
+    false -> timer:sleep(50),
+             wait_os_pid_dead(OsPid, Deadline, erlang:monotonic_time(millisecond))
+  end.
+
+% A zombie (state Z) has already exited, so it counts as dead.
+os_pid_dead(OsPid) ->
+  case string:trim(os:cmd("ps -o stat= -p " ++ integer_to_list(OsPid) ++ " 2>/dev/null")) of
+    ""       -> true;
+    [$Z | _] -> true;
+    _        -> false
+  end.
 
 test_pty() ->
   ?AssertMatch({error,[{exit_status,256},{stdout,[<<"not a tty\n">>]}]},

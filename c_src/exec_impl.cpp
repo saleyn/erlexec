@@ -1603,22 +1603,25 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
     it = exited_children.erase(it);
   }
 
-  // Erase group leaders that are pending cleanup once all their group members have exited.
+  // Erase group leaders that are pending cleanup once their process group is gone.
   // The leader has already been reaped and reported at this point (grp_clean_sigterm is only
-  // set on the exit path), so its entry has no further purpose. This must not depend on
-  // grp_clean_sigkill: members that exit on SIGTERM never trigger the SIGKILL escalation.
+  // set on the exit path), so its entry has no further purpose. Group liveness is checked
+  // against the kernel rather than the <children> map: unmanaged descendants (forked by the
+  // command itself, not started via exec:run) are not tracked there (see issue #216).
+  // This must not depend on grp_clean_sigkill: members that exit on SIGTERM never trigger
+  // the SIGKILL escalation.
   for (auto it = children.begin(); it != children.end(); ) {
     if (it->second.grp_clean_sigterm && it->second.kill_group) {
-      // Check if any other processes in this group are still running
-      bool has_members = false;
-      int leader_gid = it->second.cmd_gid;
-      for (const auto& child : children) {
-        if (child.first != it->first && child.second.cmd_gid == leader_gid) {
-          has_members = true;
-          break;
-        }
-      }
-      if (!has_members) {
+      // The leader's pid is also the pgid, so it cannot be reused while the group exists.
+      int r = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
+      bool group_alive = r == 0 || errno != ESRCH;
+      // Once SIGKILL was sent and its grace period has elapsed, stop tracking the leader even
+      // if the group still exists (e.g. a member stuck in uninterruptible sleep), so that its
+      // CmdInfo cannot leak.
+      bool sigkill_expired = it->second.grp_clean_sigkill &&
+                             !it->second.grp_clean_deadline.zero() &&
+                             it->second.grp_clean_deadline.diff(now) <= 0;
+      if (!group_alive || sigkill_expired) {
         auto next = std::next(it);
         erase_child(it);
         it = next;
