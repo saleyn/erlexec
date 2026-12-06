@@ -1,4 +1,4 @@
-![Banner](https://github.com/saleyn/erlexec/blob/master/assets/erlexec-banner.png?raw=true)
+![Banner](https://github.com/saleyn/erlexec/blob/master/assets/erlexec-banner.png)
 
 # Erlexec - OS Process Manager for the Erlang VM
 
@@ -48,10 +48,10 @@ The following features are supported:
 * Perform proper cleanup of OS child processes at port program termination time.
 * Execute commands in containers (supporting `podman` and `docker`) with
   `exec:run_container/1`.
-* Run declarative process graphs (`run_graph/2`) with native (no Erlang round-trip)
-  sibling-to-sibling piping, multi-destination fan-out, per-task and whole-graph
-  wall-clock timeouts, and per-task completion events. See
-  [Running Process Graphs](#running-process-graphs) and [guides/graphs.md](guides/graphs.md).
+* Run declarative process graphs (`run_graph/2`) with native (no Erlang
+  round-trip) sibling-to-sibling piping, multi-destination fan-out, per-task and
+  whole-graph wall-clock timeouts, and per-task completion events. See [Running
+  Process Graphs](#running-process-graphs) and [Graphs Guide](guides/graphs.md).
 * Enforce a wall-clock watchdog (`{timeout, Ms}`) that kills a process if it runs
   longer than allowed, independent of the termination-command timeout above.
 * Collect resource-usage statistics (`stats` option) — wall-clock duration and
@@ -69,12 +69,24 @@ constrained environments, such as containerized or multi-tenant systems.
 The `erlexec` application has been in production use by Erlang and Elixir systems,
 and is considered stable.
 
+## Donations
+
+<img src="https://github.com/saleyn/erlexec/blob/master/assets/erlexec-donate.png" alt="Donation" width="200" height="200" align="right">
+
+If you find this project useful, and use it in production systems, please donate
+to:
+
+* Bitcoin: `12pt8TcoMWMkF6iY66VJQk95ntdN4pFihg`
+* Ethereum: `0x268295486F258037CF53E504fcC1E67eba014218`
+
+<br clear="right">
+
 ## Table of Contents
 
 - [Erlexec - OS Process Manager for the Erlang VM](#erlexec---os-process-manager-for-the-erlang-vm)
   - [Summary](#summary)
-  - [Table of Contents](#table-of-contents)
   - [Donations](#donations)
+  - [Table of Contents](#table-of-contents)
   - [Supported Platforms](#supported-platforms)
   - [Documentation](#documentation)
   - [Usage](#usage)
@@ -121,12 +133,7 @@ and is considered stable.
     - [Running OS commands with pseudo terminal (pty)](#running-os-commands-with-pseudo-terminal-pty)
       - [Important Note: PTY stdout/stderr Separation](#important-note-pty-stdoutstderr-separation)
     - [Kill a process group at process exit](#kill-a-process-group-at-process-exit)
-
-## Donations
-
-If you find this project useful, please donate to:
-* Bitcoin: `12pt8TcoMWMkF6iY66VJQk95ntdN4pFihg`
-* Ethereum: `0x268295486F258037CF53E504fcC1E67eba014218`
+    - [Wait for a process group to empty with `notify_group_exit`](#wait-for-a-process-group-to-empty-with-notify_group_exit)
 
 ## Supported Platforms
 
@@ -190,7 +197,7 @@ A dependency build is detected by `REBAR_BARE_COMPILER_OUTPUT_DIR`. rebar3 sets 
 
 If a precompiled binary is not available for your platform or network access is unavailable, a dependency build falls back to compiling from source.
 
-For more information, see [guides/precompiled-binaries.md](guides/precompiled-binaries.md), which covers:
+For more information, see [Precompiled Binaries](guides/precompiled-binaries.md), which covers:
 - How automatic downloads work
 - Manual binary downloads
 - Verification and troubleshooting
@@ -198,9 +205,8 @@ For more information, see [guides/precompiled-binaries.md](guides/precompiled-bi
 
 ## Building From Source
 
-Make sure you have [rebar](http://github.com/basho/rebar) or
-[rebar3](http://github.com/basho/rebar3) installed locally and the rebar script
-is in the path.
+Make sure you have [rebar3](http://github.com/basho/rebar3) installed locally
+and the rebar script is in the path.
 
 If you are deploying the application on Linux and would like to
 take advantage of exec-port running tasks using effective user IDs
@@ -225,8 +231,8 @@ $ REBUILD_ERLEXEC=1 make
 ```
 
 On Linux, port program's implementation uses the `epoll(7)` call for event
-demultiplexing. On other platforms it uses `poll(2)`. To use `poll(2)` on Linux, set the
-following environment variable:
+demultiplexing. On other platforms it uses `poll(2)`. To use `poll(2)` on Linux,
+set the following environment variable:
 ```bash
 $ USE_EPOLL=0 make
 ```
@@ -243,6 +249,9 @@ Copyright (c) 2003 Serge Aleynikov
 
 ## Architecture
 
+![Architecture](https://github.com/saleyn/erlexec/blob/master/assets/erlexec-architecture.png)
+
+<!--
 <pre>
 ┌───────────────────────────┐
 │   ┌────┐ ┌────┐ ┌────┐    │
@@ -267,6 +276,7 @@ Copyright (c) 2003 Serge Aleynikov
   │OsPid1│ │OsPid2│ │OsPidN│    Managed Child OS processes
   └──────┘ └──────┘ └──────┘
 </pre>
+-->
 
 ## Configuration Options
 
@@ -1008,7 +1018,7 @@ multiple consumers/files, since the kernel's `tee(2)`/`splice(2)` primitives can
 duplicate a stream to more than one destination.)
 
 For a straight linear chain with none of the above, shell piping is simpler and just as fast.
-See [guides/graphs.md](guides/graphs.md) for the full comparison with worked, verified examples.
+See [Graphs Guide](guides/graphs.md) for the full comparison with worked, verified examples.
 
 ### Running OS commands with/without shell
 ```erlang
@@ -1127,3 +1137,61 @@ Shell got {'DOWN',25307,process,<0.39.0>,{exit_status,15}}
 Shell got {'DOWN',25308,process,<0.41.0>,{exit_status,15}}
 ok
 ```
+
+### Wait for a process group to empty with `notify_group_exit`
+
+With `kill_group`, the leader's `'DOWN'` message arrives as soon as the leader
+exits, while the rest of its process group may keep running for up to
+`kill_timeout` seconds. Add `notify_group_exit` (it requires `kill_group`) to
+receive a `{group_exit, GID, Result}` message once the whole group is gone:
+
+- `ok` -- the group is empty.
+- `timeout` -- a member survived the SIGKILL grace period.
+
+```erlang
+% The leader exits at once, leaving the background process `sleep 30` running
+% in the group. kill_group sends it SIGTERM, and notify_group_exit reports
+% when the group is empty:
+1> {ok, _P, GID} = exec:run("sleep 30 & exit 0",
+                            [{group, 0}, kill_group, notify_group_exit, monitor]).
+{ok,<0.84.0>,72605}
+2> receive {'DOWN', GID, process, P, normal} -> down end.
+down
+3> receive {group_exit, GID, Result} -> Result after 5000 -> no_group_exit end.
+ok
+```
+
+When a member cannot be removed, the result is `timeout`. Here the perl child
+exits without being waited for, so it stays in the group as a zombie. SIGKILL
+cannot remove a zombie, so the group never empties. The leader's `'DOWN'` still
+arrives first:
+
+```erlang
+1> {ok, _P, GID} = exec:run("perl -e 'if (fork() == 0) { exit 0 } setpgrp(0, 0); sleep 5' & sleep 1; exit 0",
+                            [{group, 0}, kill_group, notify_group_exit, monitor, {kill_timeout, 1}]).
+{ok,<0.84.0>,73602}
+2> receive {'DOWN', GID, process, P, normal} -> down end.
+down
+3> receive {group_exit, GID, Result} -> Result after 10000 -> no_group_exit end.
+timeout
+```
+
+The `sleep 1` keeps the leader alive long enough for perl to fork and move
+itself into its own group. Without it, the kill can reach perl before it has
+done so, and the result is `ok`. Here, the zombie is the perl child, and its
+parent is perl itself. Perl never waits for the child, so the zombie stays until
+perl exits. Perl sleeps for 5 seconds, so the zombie is reaped around then. That
+is after the 1-second `kill_timeout`, so timeout is already decided by the time
+it goes away (i.e. `timeout` result is fixed at the end of the `SIGKILL` grace
+period, not when the zombie is finally reaped). The receive in the example waits
+up to 10 seconds, so it still gets the result:
+
+- **0 s**: `exec:run` is called.
+- **1.0 s**: the `sleep 1` ends, the leader exits, and its `'DOWN'` arrives.
+  `erlexec` sends `SIGTERM` and starts the `kill_timeout` window.
+- **2.0 s**: the 1-second `kill_timeout` window ends, and erlexec sends
+  `SIGKILL`. The deadline is then reset to a hard-coded 1 second (see
+  `check_group_cleanup_escalation()` in exec_impl.hpp) to give a chance for
+  `SIGKILL` to reach the child process.
+- **3.0 s**: that window ends with the group still not empty, and
+  `{group_exit, GID, timeout}` is sent.
