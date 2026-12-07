@@ -297,10 +297,18 @@ namespace ei {
       m_tv.tv_sec = tv.sec() + _s; m_tv.tv_usec = tv.usec() + _us; normalize();
     }
 
+    // Difference in seconds between two timevals.
+    // The result is positive if this timeval is later than the argument.
     double diff(const TimeVal& t) const {
       TimeVal tv(this->timeval());
       tv -= t;
-      return (double)tv.sec() + (double)tv.usec() / 1000000.0;
+      return double(tv.sec()) + double(tv.usec()) / 1000000.0;
+    }
+
+    int64_t diff_microsec(const TimeVal& t) const {
+      TimeVal tv(this->timeval());
+      tv -= t;
+      return int64_t(tv.sec()) * 1000000ll + int64_t(tv.usec());
     }
 
     void clear()                { m_tv.tv_sec = 0; m_tv.tv_usec = 0; }

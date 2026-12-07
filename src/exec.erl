@@ -323,11 +323,21 @@ Command options:
   The process group is obtained by the call to getpgid(3).
 - `notify_group_exit`
   : Only valid together with `kill_group`; without it `run/2` fails with
-  `{error, notify_group_exit_requires_kill_group}`. Once the process group has been
+  `{error, notify_group_exit_requires_kill_group}`. With `run/2` it also requires an
+  explicit `{group, _}` option (or `pty`), otherwise it fails with
+  `{error, notify_group_exit_requires_group}`. `manage/2` accepts it with `kill_group`.
+  If the child cannot join the requested `{group, _}`, `run/2` fails with an error and
+  no group cleanup is performed for that group. Once the process group has been
   cleaned up, the owner receives `{group_exit, GroupPgid, ok}` if the group is empty,
   or `{group_exit, GroupPgid, timeout}` if a member is still alive after the SIGKILL
   grace period (see `kill_timeout`). The leader's `'DOWN'` message is not delayed by
   this option, so the group outcome arrives after `'DOWN'`, not before it.
+
+  If the child cannot join the requested `{group, _}`, no group cleanup runs for it and
+  no `{group_exit, _, _}` message is sent. If the exec manager stops before the outcome is
+  known (for example because its port crashed), the owner receives
+  `{group_exit, GroupPgid, timeout}`, since the group was not confirmed empty. If the
+  manager process itself is killed, no message is sent.
 
   This is opt-in rather than the default because it has a cost: the group is
   polled until it is empty, and a `{group_exit, _, _}` message is sent to every
@@ -1232,10 +1242,7 @@ handle_info({Port, {data, Bin}}, #state{port=Port, debug=Debug} = State) ->
   {0, {group_exit, OsPid, GroupPgid, Result}} ->
     %% The process group of a kill_group command is empty (ok), or a member outlived the SIGKILL
     %% grace period (timeout). See the notify_group_exit option.
-    case ets:take(exec_mon, {group_exit, OsPid}) of
-      [{_, Owner}] -> Owner ! {group_exit, GroupPgid, Result};
-      []           -> ok
-    end,
+    notify_group_exit_owner(OsPid, GroupPgid, Result),
     {noreply, State};
   {0, {exit_status, OsPid, Status}} ->
     debug(Debug, "Pid ~w exited with status: ~s{~w,~w}\n",
@@ -1296,7 +1303,28 @@ terminate(_Reason, State) ->
     end
   catch _:_ ->
     ok
+  end,
+  notify_pending_group_exits().
+
+%% Owners still waiting for a group outcome when the manager stops (for example because the
+%% exec port crashed) get {group_exit, GroupPgid, timeout}: the group was never confirmed empty.
+notify_pending_group_exits() ->
+  [begin
+     ets:delete(exec_mon, {group_exit, OsPid}),
+     Owner ! {group_exit, group_pgid(Spec, OsPid), timeout}
+   end || {{group_exit, OsPid}, {Owner, Spec}} <- ets:tab2list(exec_mon)],
+  ok.
+
+% The process group of a command: an explicit positive {group, GID}, or else the command's own
+% pid (group 0, pty, or managed processes, whose group is not known to Erlang).
+port_group_spec(PortOpts) ->
+  case lists:keyfind(group, 1, PortOpts) of
+    {group, I} when is_integer(I), I > 0 -> I;
+    _ -> os_pid
   end.
+
+group_pgid(I, _OsPid) when is_integer(I) -> I;
+group_pgid(os_pid, OsPid) -> OsPid.
 
 to_list(undefined)           -> [];
 to_list(A) when is_atom(A)   -> atom_to_list(A);
@@ -1307,9 +1335,30 @@ wait_port_exit(Port) ->
   receive
   {Port,{exit_status,Status}} ->
     Status;
+  {Port,{data,Bin}} ->
+    % finalize() reports group outcomes while the port shuts down. Deliver them to their owners
+    % instead of discarding them with the rest of the output (issue #218).
+    case binary_to_term(Bin) of
+      {0, {group_exit, OsPid, GroupPgid, Result}} ->
+        notify_group_exit_owner(OsPid, GroupPgid, Result);
+      _ ->
+        ok
+    end,
+    wait_port_exit(Port);
   _ ->
     wait_port_exit(Port)
   end.
+
+notify_group_exit_owner(OsPid, GroupPgid, Result) ->
+  case ets:take(exec_mon, {group_exit, OsPid}) of
+    [{_, {Owner, _Spec}}] -> Owner ! {group_exit, GroupPgid, Result};
+    []           -> ok
+  end.
+
+% True when the child is given its own process group: an explicit {group, _} option, or pty.
+has_own_group(PortOpts) ->
+  lists:keymember(group, 1, PortOpts) orelse
+    lists:any(fun(pty) -> true; ({pty, _}) -> true; (_) -> false end, PortOpts).
 
 %%%---------------------------------------------------------------------
 %%% Internal functions
@@ -1371,12 +1420,20 @@ maybe_add_monitor({pid, OsPid}, Pid, MonType, Sync, PidOpts, Debug) when is_inte
   debug(Debug, "~w added monitor ~p for OsPid ~w", [?MODULE, LWP, OsPid]),
   ets:insert(exec_mon, [{OsPid, LWP}, {LWP, OsPid}]),
   % Keyed by OsPid: the group outcome arrives after the leader's exit has removed the
-  % entries above, so the owner must be findable without them.
+  % entries above, so the owner must be findable without them. The group id is kept so that
+  % an abnormal manager stop can still name the group (see notify_pending_group_exits/0).
   case lists:member(notify_group_exit, PidOpts) of
-    true  -> ets:insert(exec_mon, {{group_exit, OsPid}, Pid});
+    true  -> ets:insert(exec_mon, {{group_exit, OsPid},
+                                   {Pid, proplists:get_value(group_spec, PidOpts, os_pid)}});
     false -> ok
   end,
   {ok, LWP, OsPid, Sync};
+maybe_add_monitor({pid_group_failed, OsPid}, Pid, MonType, Sync, PidOpts, Debug)
+    when is_integer(OsPid) ->
+  % The child could not join its {group, _}, so it exits without running its command and no
+  % group cleanup will run for it. Do not register the owner for {group_exit, _, _} (issue #218).
+  maybe_add_monitor({pid, OsPid}, Pid, MonType, Sync,
+                    lists:delete(notify_group_exit, PidOpts), Debug);
 maybe_add_monitor(Reply, _Pid, _MonType, _Sync, _PidOpts, _Debug) ->
   Reply.
 
@@ -1555,6 +1612,12 @@ is_port_command({{run, Cmd, Options}, Link, Sync}, Pid, State) ->
     true  -> throw({error, notify_group_exit_requires_kill_group});
     false -> ok
   end,
+  % Without {group, _} (or pty) the child stays in the caller's process group, so kill_group
+  % has no group of its own to clean up and the group outcome would never be produced (issue #218).
+  case lists:member(notify_group_exit, Other) andalso not has_own_group(PortOpts) of
+    true  -> throw({error, notify_group_exit_requires_group});
+    false -> ok
+  end,
   %% If Cmd is a printable string, handle it as a unicode binary string.
   %% Otherwise if it is a list of strings, convert them to list of unicode binaries.
   Exe =
@@ -1569,7 +1632,14 @@ is_port_command({{run, Cmd, Options}, Link, Sync}, Pid, State) ->
           false -> Cmd
         end
     end,
-  {ok, {run, Exe, PortOpts}, Link, Sync, Other};
+  %% With notify_group_exit, record the group id so the owner can be told the group outcome
+  %% even if the manager stops first (see notify_pending_group_exits/0).
+  GroupOpts =
+    case lists:member(notify_group_exit, Other) of
+      true  -> [{group_spec, port_group_spec(PortOpts)} | Other];
+      false -> Other
+    end,
+  {ok, {run, Exe, PortOpts}, Link, Sync, GroupOpts};
 is_port_command({list} = T, _Pid, _State) ->
   {ok, T, undefined, undefined, []};
 is_port_command({stop, OsPid}=T, _Pid, _State) when is_integer(OsPid) ->
@@ -1580,8 +1650,20 @@ is_port_command({stop, Pid}, _Pid, _State) when is_pid(Pid) ->
     []                    -> throw({error, no_process})
   end;
 is_port_command({{manage, OsPid, Options}, Link, Sync}, Pid, State) when is_integer(OsPid) ->
-  {PortOpts, _Other} = check_cmd_options(Options, Pid, State, [], []),
-  {ok, {manage, OsPid, PortOpts}, Link, Sync, []};
+  {PortOpts, Other} = check_cmd_options(Options, Pid, State, [], []),
+  case lists:member(notify_group_exit, Other) andalso not lists:member(kill_group, PortOpts) of
+    true  -> throw({error, notify_group_exit_requires_kill_group});
+    false -> ok
+  end,
+  % The group of a managed process comes from getpgid(3), so only kill_group is required.
+  % notify_group_exit is passed on as PidOpts so that maybe_add_monitor/6 registers the owner
+  % for {group_exit, _, _} (issue #218).
+  GroupOpts =
+    case lists:member(notify_group_exit, Other) of
+      true  -> [notify_group_exit];
+      false -> []
+    end,
+  {ok, {manage, OsPid, PortOpts}, Link, Sync, GroupOpts};
 is_port_command({send, Pid, Data}, _Pid, _State)
     when is_pid(Pid), is_binary(Data) orelse Data =:= eof ->
   case ets:lookup(exec_mon, Pid) of

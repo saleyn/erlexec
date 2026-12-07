@@ -198,11 +198,13 @@ run_container_executes_echo_test() ->
 with_exec_server(Fun) ->
   case whereis(exec) of
     undefined ->
+      erlexec_test_quiet:on(),
       {ok, Pid} = exec:start([]),
       try
         Fun()
       after
-        exit(Pid, kill)
+        exit(Pid, kill),
+        erlexec_test_quiet:off()
       end;
     _Existing ->
       Fun()

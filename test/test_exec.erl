@@ -157,6 +157,7 @@ port_transaction_upgrade_test() ->
 exec_test_() ->
   {setup,
     fun() ->
+      erlexec_test_quiet:on(),
       Opts =
         case os:getenv("TEST_USER") of
           false -> [];
@@ -171,7 +172,7 @@ exec_test_() ->
       Pid
     end,
 
-    fun(Pid) -> exit(Pid, kill) end,
+    fun(Pid) -> exit(Pid, kill), erlexec_test_quiet:off() end,
     [
       ?tt(test_root()),
       ?tt(test_monitor()),
@@ -223,8 +224,8 @@ exec_run_many_test_() ->
     end,
   M = N*2,
   {setup,
-    fun()    -> {ok, Pid} = exec:start([{debug, Level}]), Pid end,
-    fun(Pid) -> exit(Pid, kill) end,
+    fun()    -> erlexec_test_quiet:on(), {ok, Pid} = exec:start([{debug, Level}]), Pid end,
+    fun(Pid) -> exit(Pid, kill), erlexec_test_quiet:off() end,
     [
       {timeout, 200,
           ?_assertMatch({ok,[{io_ops,M},{success,N}]}, test_exec_extra:run(N, 60000, Delay))}

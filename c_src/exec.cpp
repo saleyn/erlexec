@@ -335,31 +335,49 @@ int main(int argc, char* argv[])
   sigemptyset(&sigchld_mask);
   sigaddset(&sigchld_mask, SIGCHLD);
 
+  // Time of the last check_children() run. The loop below services deadlines at
+  // least every CHECK_CHILDREN_INTERVAL_USEC, not only when wait_for_event()
+  // times out: a child that writes to its stdout faster than that timeout keeps
+  // wait_for_event() returning with data, which otherwise starves SIGKILL
+  // escalation and group_exit notification (issue #218).
+  TimeVal last_check(TimeVal::NOW);
+
   // Main processing loop
   while (!terminated) {
 
     double  wakeup = SLEEP_TIMEOUT_SEC;
     TimeVal now(TimeVal::NOW);
 
+    if (now.diff_microsec(last_check) >= CHECK_CHILDREN_INTERVAL_USEC) {
+      last_check = now;
+      if (check_children(now, terminated, pipe_valid) < 0) {
+        terminated = true;
+        break;
+      }
+    }
+
     fdhandler.clear();
     fdhandler.append_read_fd(eis.read_handle(), FdType::COMMAND);  // Erlang communication pipe
     fdhandler.append_read_fd(sigchld_pipe[0], FdType::SIGCHILD);   // pipe for delivering SIGCHLD signals
-    // Set up all stdout/stderr input streams that we need to monitor and redirect to Erlang
+    // Set up all stdout/stderr input streams that we need to monitor and
+    // redirect to Erlang
     for (auto &it: children) {
       it.second.include_stream_fd(fdhandler);
       if (!it.second.deadline.zero())
         wakeup = std::max(0.1, std::min(wakeup, it.second.deadline.diff(now)));
-      // Fold the {timeout, Ms} watchdog deadline into the wakeup calculation too, or a
-      // process could run up to SLEEP_TIMEOUT_SEC past its deadline before check_child()
-      // gets a chance to notice and stop it.
+      // Fold the {timeout, Ms} watchdog deadline into the wakeup calculation
+      // too, or a process could run up to SLEEP_TIMEOUT_SEC past its deadline
+      // before check_child() gets a chance to notice and stop it.
       if (!it.second.run_deadline.zero())
         wakeup = std::max(0.1, std::min(wakeup, it.second.run_deadline.diff(now)));
-      // Likewise, wake up in time to escalate a pending group cleanup to SIGKILL, and then
-      // again once the post-SIGKILL grace period expires so the leader entry gets erased.
+      // Likewise, wake up in time to escalate a pending group cleanup to
+      // SIGKILL, and then again once the post-SIGKILL grace period expires so
+      // the leader entry gets erased.
       if (it.second.grp_clean_sigterm && !it.second.grp_clean_deadline.zero())
         wakeup = std::max(0.1, std::min(wakeup, it.second.grp_clean_deadline.diff(now)));
-      // With notify_group_exit, poll until the group is empty. A member that exits on SIGTERM
-      // produces no SIGCHLD for this process, so the outcome would otherwise wait for the deadline.
+      // With notify_group_exit, poll until the group is empty. A member that
+      // exits on SIGTERM produces no SIGCHLD for this process, so the outcome
+      // would otherwise wait for the deadline.
       if (it.second.grp_clean_sigterm && it.second.notify_grp_exit)
         wakeup = std::max(0.1, std::min(wakeup, 0.1));
     }
@@ -501,10 +519,25 @@ bool process_command(bool is_err)
         return true;
       }
 
+      // kill_group takes the group of a managed process from getpgid(3). If the process is not
+      // a group leader, that group can be erlexec's own, and killing it would kill erlexec too.
+      if (po.kill_group()) {
+        pid_t managed_gid = getpgid(realpid);
+        if (managed_gid <= 0 || managed_gid == getpgrp()) {
+          send_error_str(transId, false,
+                         "kill_group not allowed: process group %d is shared with erlexec",
+                         int(managed_gid));
+          return true;
+        }
+      }
+
       // Block SIGCHLD during children map modification to prevent race conditions
       sigprocmask(SIG_BLOCK, &sigchld_mask, NULL);
-      children.emplace(realpid, CmdInfo(true, po.kill_cmd(), realpid, po.success_exit_code(),
-                              po.kill_group(), po.dbg(), po.kill_timeout()));
+      auto managed = children.emplace(realpid, CmdInfo(true, po.kill_cmd(), realpid,
+                              po.success_exit_code(), po.kill_group(), po.dbg(),
+                              po.kill_timeout()));
+      // Report the group outcome for a managed kill_group process (issue #218).
+      managed.first->second.notify_grp_exit = po.notify_group_exit();
       sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
 
       // Set nice priority for managed process if option is present
@@ -526,16 +559,32 @@ bool process_command(bool is_err)
         break;
       }
 
+      // A requested group equal to erlexec's own would make kill_group kill erlexec too.
+      if (po.kill_group() && po.group() == getpgrp()) {
+        send_error_str(transId, false,
+                       "kill_group not allowed: process group %d is shared with erlexec",
+                       po.group());
+        break;
+      }
+
       pid_t pid;
       std::string err;
-      if ((pid = start_child(po, err)) < 0)
+      bool group_joined = true;
+      if ((pid = start_child(po, err, &group_joined)) < 0)
         send_error_str(transId, false, "Couldn't start pid: %s", err.c_str());
       else {
+        // The child exits without running its command when it could not join
+        // the requested {group, Pgid}. It is still tracked and reported through
+        // its exit status as before, but group cleanup is never armed against a
+        // group it did not join (issue #218).
+        bool join_failed = po.kill_group() && !group_joined;
         // PTY children create their own session/process group via setsid().
-        // When kill_group is set and a specific group is requested, use the requested group
-        // instead of the actual current group. This prevents scenarios where the child inherits
-        // the port's group and kill_group ends up killing the port process itself.
-        pid_t gid = po.pty_owns_group() ? pid :
+        // When kill_group is set and a specific group is requested, use the
+        // requested group instead of the actual current group. This prevents
+        // scenarios where the child inherits the port's group and kill_group
+        // ends up killing the port process itself.
+        pid_t gid = join_failed ? 0 :
+                    po.pty_owns_group() ? pid :
                     (po.kill_group() && po.group() == 0) ? pid :
                     (po.kill_group() && po.group() > 0) ? po.group() :
                     getpgid(pid);
@@ -548,7 +597,7 @@ bool process_command(bool is_err)
                               po.stream_fd(STDOUT_FILENO),
                               po.stream_fd(STDERR_FILENO),
                               po.kill_timeout(),
-                              po.kill_group(),
+                              po.kill_group() && !join_failed,
                               po.dbg(),
                               po.graph_group(),
                               po.opened_fanout_fds(STDOUT_FILENO),
@@ -557,9 +606,9 @@ bool process_command(bool is_err)
                               po.fanout_forced(STDERR_FILENO),
                               po.timeout_ms(),
                               po.want_stats(),
-                              po.notify_group_exit()));
+                              po.notify_group_exit() && !join_failed));
         sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
-        send_pid(transId, pid);
+        send_pid(transId, pid, join_failed);
       }
       break;
     }
@@ -1011,17 +1060,28 @@ int finalize()
       fdhandler.clear();
       fdhandler.append_read_fd(sigchld_pipe[0], FdType::SIGCHILD, true);
       auto ts = deadline - timeout;
+      // Wake at least every CHECK_CHILDREN_INTERVAL_USEC: a group member that is
+      // not our child produces no SIGCHLD, so only check_children() notices
+      // that it has gone and reports the group outcome (issue #218).
+      if (ts.diff_microsec(TimeVal()) > CHECK_CHILDREN_INTERVAL_USEC)
+        ts = CHECK_CHILDREN_INTERVAL;
       while ((cnt = fdhandler.wait_for_event(ts)) < 0 && errno == EINTR);
 
       if (cnt < 0) {
         DEBUG(true, "Error in finalizing pselect(2): %s", strerror(errno));
         break;
       }
-      else if (cnt) {
-        if (fdhandler.is_readable(FdType::SIGCHILD))
-          if (!process_sigchld())
-            break;
-      }
+      if (cnt && fdhandler.is_readable(FdType::SIGCHILD))
+        if (!process_sigchld())
+          break;
+
+      // Report the exits and escalate group cleanup now, so that the wait ends as soon as
+      // the last child is gone instead of running until the whole deadline.
+      TimeVal reaped(TimeVal::NOW);
+      bool term = false;
+      check_children(reaped, term, pipe_valid);
+      if (children.empty())
+        break;
     }
   }
 

@@ -821,7 +821,7 @@ bool propagate_caps(CmdOptions const& op, ei::StringBuffer<128>& err)
   return true;
 }
 
-pid_t start_child(CmdOptions& op, std::string& error)
+pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
 {
   enum { RD = 0, WR = 1 };
 
@@ -1307,14 +1307,22 @@ pid_t start_child(CmdOptions& op, std::string& error)
   // ID to the same value immediately after a fork(), and the parent ignores any
   // occurrence of the EACCES error on the setpgid() call.
 
+  // EACCES means the child already exec'd, which happens only after its own
+  // setpgid() succeeded. Any other failure means the child never joins the
+  // group: its own setpgid() fails the same way and it exits with EXIT_FAILURE
+  // (see above).
+  bool group_failed = false;
   if (!op.pty_owns_group() && op.group() != std::numeric_limits<int>::max()) {
     pid_t gid = op.group() ? op.group() : pid;
-    if (setpgid(pid, gid) == -1 && errno != EACCES)
+    if (setpgid(pid, gid) == -1 && errno != EACCES) {
       DEBUG(debug, "  Parent failed to set group of pid %d to %d: %s",
           pid, gid, strerror(errno));
-    else
+      group_failed = true;
+    } else
       DEBUG(debug, "  Set group of pid %d to %d", pid, gid);
   }
+  if (group_joined)
+    *group_joined = !group_failed;
 
   for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {
     int  wr  = i==STDIN_FILENO ? WR : RD;
@@ -1869,13 +1877,14 @@ int send_error_str(int transId, bool asAtom, const char* fmt, ...)
 }
 
 //-----------------------------------------------------------------------------
-int send_pid(int transId, pid_t pid)
+int send_pid(int transId, pid_t pid, bool group_failed)
 {
   eis.reset();
   eis.encodeTupleSize(2);
   eis.encode(transId);
   eis.encodeTupleSize(2);
-  eis.encode(atom_t("pid"));
+  // pid_group_failed: the child could not join its {group, _}; see issue #218.
+  eis.encode(atom_t(group_failed ? "pid_group_failed" : "pid"));
   eis.encode(pid);
   return eis.write();
 }

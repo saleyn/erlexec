@@ -304,6 +304,15 @@ verify_capabilities_in_output(OutputStr, ExpectedCaps) when is_list(OutputStr)->
             ok
     end.
 
+%% Wrap a test tree so the OTP reports caused by killing the exec manager are filtered
+%% for the whole tree. The application controller can log its shutdown report after a
+%% single test has ended, so the filter cannot be scoped to one call of stop_exec/0.
+quiet(Tests) ->
+    {setup,
+     fun       erlexec_test_quiet:on/0,
+     fun(_) -> erlexec_test_quiet:off() end,
+     Tests}.
+
 %% Helper: Kill any existing exec instance
 stop_exec() ->
     case whereis(exec) of
@@ -711,6 +720,9 @@ test_child_cap_inheritance_across_exec() ->
 
 %% Test: Very that that cmd() accepts a list of binaries
 cmd_binary_list_test_() ->
+    quiet(cmd_binary_list_tests()).
+
+cmd_binary_list_tests() ->
     {setup,
      fun() -> application:ensure_all_started(erlexec), ok end,
      fun(_) -> ok end,
@@ -730,6 +742,9 @@ cmd_binary_list_test_() ->
 
 %% Main test suite generator for capability tests
 capabilities_test_() ->
+    quiet(capabilities_tests()).
+
+capabilities_tests() ->
     {setup,
      fun setup/0,
      fun cleanup/1,
@@ -754,6 +769,9 @@ capabilities_test_() ->
     }.
 
 cgroup_test_() ->
+    quiet(cgroup_tests()).
+
+cgroup_tests() ->
     {setup,
      fun()  -> application:ensure_all_started(erlexec), ok end,
      fun(_) -> ok end,
@@ -770,6 +788,9 @@ cgroup_test_() ->
     }.
 
 timeout_stats_test_() ->
+    quiet(timeout_stats_tests()).
+
+timeout_stats_tests() ->
     {setup,
      fun()  -> application:ensure_all_started(erlexec), ok end,
      fun(_) -> ok end,

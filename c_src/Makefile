@@ -141,7 +141,14 @@ endif
 EXE_DIR    := $(dir $(EXE_OUTPUT))
 
 SOURCES    := $(wildcard *.c*)
-OBJECTS     = $(SOURCES:%.cpp=%.o)
+# Object and dependency (.d) files go under _build, not into the source tree. rebar3 exports
+# REBAR_BUILD_DIR (_build/<profile>) to hooks, so each profile gets its own objects. Make does not
+# track compiler flags, so each optimisation level also gets its own directory; otherwise
+# OPTIMIZE=0 would silently reuse -O3 objects.
+OBJ_ROOT   := $(if $(REBAR_BUILD_DIR),$(REBAR_BUILD_DIR)/lib/$(PROJECT)/obj,$(BASEDIR)/_build/obj)
+OPT_TAG    := $(if $(filter $(OPTIMIZE),true 3),O3,$(if $(filter $(OPTIMIZE),false 0),O0,O$(OPTIMIZE)))
+OBJ_DIR    ?= $(OBJ_ROOT)/$(OPT_TAG)
+OBJECTS     = $(addprefix $(OBJ_DIR)/,$(SOURCES:%.cpp=%.o))
 
 COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 
@@ -173,7 +180,8 @@ download-attempt:
 	fi
 
 clean:
-	rm -f $(EXE_OUTPUT) *.o *.d
+	rm -f $(EXE_OUTPUT)
+	rm -rf $(OBJ_ROOT)
 
 copy-priv:
 	@if [ -f "$(EXE_OUTPUT)" ] && \
@@ -199,8 +207,11 @@ $(EXE_OUTPUT): $(OBJECTS) $(EXE_DIR)
 $(EXE_DIR):
 	mkdir -p $(BASEDIR)/priv/
 
-%.o: %.cpp
+$(OBJ_DIR)/%.o: %.cpp | $(OBJ_DIR)
 	$(COMPILE_CPP) $(OUTPUT_OPTION) $<
+
+$(OBJ_DIR):
+	mkdir -p $@
 
 .SUFFIXES:  # Delete default suffixes
 .SUFFIXES: .cpp .o .hpp

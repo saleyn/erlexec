@@ -114,25 +114,31 @@ namespace ei {
 // Enums and constants
 //-----------------------------------------------------------------------------
 
-enum ConstsT {
-  // Default file permissions
-  DEF_MODE = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH,
+// Default file permissions
+const constexpr int DEF_MODE = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
 
-  // Default read/write buffer
-  BUF_SIZE                = 2048,
+// Default read/write buffer
+const constexpr int BUF_SIZE = 2048;
 
-  // In the event we have tried to kill something, wait this many
-  // seconds and then *really* kill it with SIGKILL if needs be
-  KILL_TIMEOUT_SEC        = 5,
+// In the event we have tried to kill something, wait this many
+// seconds and then *really* kill it with SIGKILL if needs be
+const constexpr int KILL_TIMEOUT_SEC = 5;
 
-  // Max number of seconds to sleep in the select() call
-  SLEEP_TIMEOUT_SEC       = 5,
+// Max number of seconds to sleep in the select() call
+const constexpr int SLEEP_TIMEOUT_SEC = 5;
 
-  // Number of seconds allowed for cleanup before exit
-  FINALIZE_DEADLINE_SEC   = 10,
+// Max number of microseconds between check_children() runs while the event loop
+// is busy (e.g., a child streams output continuously); see issue #218.
+const  constexpr int64_t CHECK_CHILDREN_INTERVAL_USEC = 100'000;
+static const     TimeVal CHECK_CHILDREN_INTERVAL(
+  CHECK_CHILDREN_INTERVAL_USEC / 1'000'000,
+  CHECK_CHILDREN_INTERVAL_USEC % 1'000'000
+);
 
-  SIGCHLD_MAX_SIZE        = 4096
-};
+// Number of seconds allowed for cleanup before exit
+const constexpr int FINALIZE_DEADLINE_SEC = 10;
+
+const constexpr int SIGCHLD_MAX_SIZE = 4096;
 
 enum RedirectType {
   REDIRECT_STDOUT = -1,   // Redirect to stdout
@@ -674,7 +680,7 @@ bool    set_cloexec_flag(int fd, bool value);
 bool    process_pid_input(CmdInfo& ci);
 void    process_pid_output(CmdInfo& ci, int stream_id, int maxsize = 4096);
 int     send_ok(int transId, long value = -1);
-int     send_pid(int transId, pid_t pid);
+int     send_pid(int transId, pid_t pid, bool group_failed = false);
 int     send_pid_status_term(const PidStatusT& stat);
 int     send_pid_stats_term(pid_t pid, int64_t wall_ms, bool have_rusage, const struct rusage& ru);
 int     send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out);
@@ -682,7 +688,10 @@ int     send_error_str(int transId, bool asAtom, const char* fmt, ...);
 int     send_pid_list(int transId, const MapChildrenT& children);
 int     send_ospid_output(int pid, const char* type, const char* data, int len);
 
-pid_t   start_child(CmdOptions& op, std::string& err);
+// If group_joined is not null, it is set to false when the parent could not
+// move the child into the requested {group, Pgid} (issue #218); the child then
+// exits without running the command.
+pid_t   start_child(CmdOptions& op, std::string& err, bool* group_joined = nullptr);
 int     kill_child(pid_t pid, int sig, int transId, bool notify=true);
 int     check_children(const TimeVal& now, bool& isTerminated, bool notify = true);
 void    check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd);
