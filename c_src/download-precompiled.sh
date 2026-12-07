@@ -1,10 +1,15 @@
 #!/bin/bash
+#------------------------------------------------------------------------------
 # Download precompiled exec-port binary from GitHub releases.
 #
-# This script attempts to download a precompiled exec-port binary for the current
-# platform from the latest GitHub release. If successful, it extracts and places
-# the binary in the priv/ directory. If download fails or the binary isn't available,
-# this script exits with status 1 to allow the build system to compile from source.
+# This script attempts to download a precompiled exec-port binary for the
+# current platform from the latest GitHub release. If successful, it extracts
+# and places the binary in the priv/ directory. If download fails or the binary
+# isn't available, this script exits with status 1 to allow the build system to
+# compile from source.
+#------------------------------------------------------------------------------
+# Copyright (c) 2006 Serge Aleynikov. All rights reserved.
+#------------------------------------------------------------------------------
 
 set -e
 

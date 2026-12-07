@@ -1,5 +1,9 @@
 // vim:ts=2:sw=2:et
+//-----------------------------------------------------------------------------
 // epoll(7)-based FdHandler for Linux. Same interface as poll_handler.hpp.
+//-----------------------------------------------------------------------------
+// Copyright (c) 2006-2026 Serge Aleynikov. All rights reserved.
+//-----------------------------------------------------------------------------
 #pragma once
 
 #ifndef __linux__

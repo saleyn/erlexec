@@ -1,4 +1,7 @@
-// vim:ts=4:sw=4:et
+// vim:ts=2:sw=2:et
+//-----------------------------------------------------------------------------
+// Copyright (c) 2006 Christian Taedcke, Serge Aleynikov. All rights reserved.
+//-----------------------------------------------------------------------------
 /*
 Author: Christian Taedcke
 Date:   2020-01-06

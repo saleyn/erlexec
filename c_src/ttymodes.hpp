@@ -1,5 +1,11 @@
+// vim:ts=2:sw=2:et
+//-----------------------------------------------------------------------------
+// Copyright (c) 2006 Serge Aleynikov. All rights reserved.
+//-----------------------------------------------------------------------------
 // idea from:
-// https://github.com/openssh/openssh-portable/blob/2dc328023f60212cd29504fc05d849133ae47355/ttymodes.h
+// https://github.com/openssh/openssh-portable/blob/master/ttymodes.h
+//-----------------------------------------------------------------------------
+#pragma once
 
 #define TTY_OP_ISPEED 128
 #define TTY_OP_OSPEED 129

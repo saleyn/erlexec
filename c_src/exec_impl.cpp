@@ -1,4 +1,7 @@
 // vim:ts=2:sw=2:et
+//-----------------------------------------------------------------------------
+// Copyright (c) 2006 Serge Aleynikov. All rights reserved.
+//-----------------------------------------------------------------------------
 #include "exec.hpp"
 #include "fd_raii.hpp"
 #include "graph_tee.hpp"
@@ -7,9 +10,10 @@
 
 namespace ei {
 
-//------------------------------------------------------------------------------
-// Safe file descriptor management functions to prevent double-close vulnerabilities
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+// Safe file descriptor management functions to prevent double-close
+// vulnerabilities
+//-----------------------------------------------------------------------------
 void safe_close_fd(int& fd)
 {
   close_fd_if_open(fd);
@@ -20,9 +24,9 @@ bool is_valid_fd(int fd)
   return fd >= 0 && fcntl(fd, F_GETFD) != -1;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 // DARWIN doesn't have ptsname_r()
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 #if defined(__MACH__) || defined(__APPLE__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__OpenBSD__)
 int ptsname_r(int fd, char* buf, size_t buflen) {
   char *name = ptsname(fd);
@@ -39,9 +43,9 @@ int ptsname_r(int fd, char* buf, size_t buflen) {
 }
 #endif
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 // CmdInfo
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 #if !FD_HANDLER_INDEXED
 void CmdInfo::include_stream_fd(FdHandler &fdhandler)
 {
@@ -112,7 +116,7 @@ void CmdInfo::process_stream_data(FdHandler& fdhandler)
 }
 #endif
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 std::string fd_type(int tp) {
   switch (tp) {
     case REDIRECT_STDOUT:   return "stdout";
@@ -134,7 +138,7 @@ std::string fd_type(int tp) {
   return std::string(); // Keep the compiler happy
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 const char* stream_name(int i) {
   switch (i) {
     case STDIN_FILENO:  return "stdin";
@@ -144,9 +148,9 @@ const char* stream_name(int i) {
   }
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 // Read details of terminated child from pipe
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int read_sigchld(pid_t& child)
 {
   int         n = 0;
@@ -162,9 +166,9 @@ int read_sigchld(pid_t& child)
   return n <= 0 ? n : p - (char*)&child;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 // Process queued SIGCHLD events
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool process_sigchld()
 {
   // Got SIGCHLD event - process all available signals to prevent buffer overflow
@@ -190,7 +194,7 @@ bool process_sigchld()
   return n > 0 || (n < 0 && errno == EAGAIN);
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int set_nice(pid_t pid,int nice, std::string& error)
 {
   ei::StringBuffer<128> err;
@@ -204,7 +208,7 @@ int set_nice(pid_t pid,int nice, std::string& error)
   return 0;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 #ifdef __linux__
 static bool ensure_cgroup_dir(const std::string& path, std::string& error)
 {
@@ -424,7 +428,7 @@ static bool attach_pid_to_cgroup(const std::string& cgroup_path,
 }
 #endif
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool set_winsz(int fd, int rows, int cols) {
   struct winsize ws{};
   ws.ws_row =  rows;
@@ -446,42 +450,42 @@ bool set_winsz(int fd, int rows, int cols) {
   return r == 0;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool set_pid_winsz(CmdInfo& ci, int rows, int cols)
 {
   int&   fd = ci.stream_fd[STDIN_FILENO];
   return set_winsz(fd, rows, cols);
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool set_pty_opt(struct termios* tio, const std::string& key, int value) {
-#define TTYCHAR(NAME, STR_NAME)                                                \
-  if (key == STR_NAME) {                                                     \
-    DEBUG(debug, "set tty_char %s", #NAME);                                \
-    if (tio) tio->c_cc[NAME] = value;                                      \
-    return true;                                                           \
+#define TTYCHAR(NAME, STR_NAME)                                               \
+  if (key == STR_NAME) {                                                      \
+    DEBUG(debug, "set tty_char %s", #NAME);                                   \
+    if (tio) tio->c_cc[NAME] = value;                                         \
+    return true;                                                              \
   }
 
-#define TTYMODE(NAME, FIELD, STR_NAME)                                         \
-  if (key == STR_NAME) {                                                     \
-    DEBUG(debug, "tty mode %s %s", #NAME, value?"enabled":"disabled");     \
-    if (tio) {                                                             \
-      if (value)                                                         \
-        tio->FIELD |=  NAME;                                           \
-      else                                                               \
-        tio->FIELD &= ~NAME;                                           \
-    }                                                                      \
-    return true;                                                           \
+#define TTYMODE(NAME, FIELD, STR_NAME)                                        \
+  if (key == STR_NAME) {                                                      \
+    DEBUG(debug, "tty mode %s %s", #NAME, value?"enabled":"disabled");        \
+    if (tio) {                                                                \
+      if (value)                                                              \
+        tio->FIELD |=  NAME;                                                  \
+      else                                                                    \
+        tio->FIELD &= ~NAME;                                                  \
+    }                                                                         \
+    return true;                                                              \
   }
 
-#define TTYSPEED(VALUE)                                                        \
-  if (key == "tty_op_ispeed" && value == VALUE) {                            \
-    DEBUG(debug, "set tty_ispeed %d", value);                              \
-    return !tio || cfsetispeed(tio, value) == 0;                           \
-  }                                                                          \
-  if (key == "tty_op_ospeed" && value == VALUE) {                            \
-    DEBUG(debug, "set tty_ospeed %d", value);                              \
-    return !tio || cfsetospeed(tio, value) == 0;                           \
+#define TTYSPEED(VALUE)                                                       \
+  if (key == "tty_op_ispeed" && value == VALUE) {                             \
+    DEBUG(debug, "set tty_ispeed %d", value);                                 \
+    return !tio || cfsetispeed(tio, value) == 0;                              \
+  }                                                                           \
+  if (key == "tty_op_ospeed" && value == VALUE) {                             \
+    DEBUG(debug, "set tty_ospeed %d", value);                                 \
+    return !tio || cfsetospeed(tio, value) == 0;                              \
   }
 
 #include "ttymodes.hpp"
@@ -503,7 +507,7 @@ bool set_pty_opt(struct termios* tio, const std::string& key, int value) {
   return false;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool process_pid_input(CmdInfo& ci)
 {
   int& fd = ci.stream_fd[STDIN_FILENO];
@@ -515,12 +519,14 @@ bool process_pid_input(CmdInfo& ci)
     const void*  p = s.c_str() + ci.stdin_wr_pos;
     int   n,   len = s.size()  - ci.stdin_wr_pos;
 
-    // SIGPIPE safety: the child may have exited (its stdin reader is gone) before this
-    // port has reaped it, and write() to such a pipe raises SIGPIPE. The port's global
-    // SIGPIPE handler would then shut down every process this port manages. Block SIGPIPE
-    // for the write so a closed stdin surfaces as EPIPE, which closes this child's stdin
-    // below. Same approach as the fanout writes in process_pid_output(). The event loop is
-    // single-threaded, so changing the process-wide signal mask here is race-free.
+    // SIGPIPE safety: the child may have exited (its stdin reader is gone)
+    // before this port has reaped it, and write() to such a pipe raises
+    // SIGPIPE. The port's global SIGPIPE handler would then shut down every
+    // process this port manages. Block SIGPIPE for the write so a closed stdin
+    // surfaces as EPIPE, which closes this child's stdin below. Same approach
+    // as the fanout writes in process_pid_output(). The event loop is
+    // single-threaded, so changing the process-wide signal mask here is
+    // race-free.
     sigset_t sigpipe_set, old_set;
     sigemptyset(&sigpipe_set);
     sigaddset(&sigpipe_set, SIGPIPE);
@@ -530,8 +536,8 @@ bool process_pid_input(CmdInfo& ci)
 
     auto err = errno;
 
-    // Discard a SIGPIPE raised by the write above so it does not fire when the mask is
-    // restored, then restore the previous mask.
+    // Discard a SIGPIPE raised by the write above so it does not fire when the
+    // mask is restored, then restore the previous mask.
     sigset_t pending;
     sigpending(&pending);
     if (sigismember(&pending, SIGPIPE)) {
@@ -568,7 +574,7 @@ bool process_pid_input(CmdInfo& ci)
   return true;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
 {
   char buf[4096];
@@ -584,30 +590,33 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
           n, ci.cmd_pid, stream_name(stream_id), fd, n > 0 ? "ok" : strerror(errno));
       if (n > 0) {
         // Send to Erlang ONLY if this stream wasn't forced for fanout purposes.
-        // If the user explicitly requested stdout/stderr via {stdout, ...} or just {stdout},
-        // then ci.fanout_forced[stream_id] will be false and we send.
-        // If we only forced the pipe for {stdout_files, ...} without explicit {stdout},
-        // then ci.fanout_forced[stream_id] will be true and we skip Erlang delivery.
+        // If the user explicitly requested stdout/stderr via {stdout, ...} or
+        // just {stdout}, then ci.fanout_forced[stream_id] will be false and we
+        // send. If we only forced the pipe for {stdout_files, ...} without
+        // explicit {stdout}, then ci.fanout_forced[stream_id] will be true and
+        // we skip Erlang delivery.
         if (!ci.fanout_forced[stream_id]) {
           send_ospid_output(ci.cmd_pid, stream_name(stream_id), buf, n);
         }
 
-        // Fanout to additional destination files using write() to the buffered data.
-        // Note: we cannot use splice() for multi-destination fanout because splice()
-        // is destructive (consumes data from the source pipe), so the first splice
-        // would empty the pipe and subsequent destinations would get nothing.
+        // Fanout to additional destination files using write() to the buffered
+        // data. Note: we cannot use splice() for multi-destination fanout
+        // because splice() is destructive (consumes data from the source pipe),
+        // so the first splice would empty the pipe and subsequent destinations
+        // would get nothing.
         //
-        // SIGPIPE safety: unlike file fanout fds (which never raise SIGPIPE), sibling
-        // stdin pipes (Phase 10) CAN have their reader go away mid-stream (e.g. a
-        // downstream graph task exits early). write() to a pipe whose read-end is
-        // closed raises SIGPIPE, and the port's global SIGPIPE handler (installed to
-        // detect death of the Erlang<->port communication pipe, see exec.hpp::gotsignal)
-        // treats ANY SIGPIPE as a reason to shut the entire port down -- not just the
-        // one fd that failed. Block SIGPIPE for the duration of these fanout writes so a
-        // closed sibling pipe surfaces as a normal EPIPE errno (already handled below)
-        // instead of killing every process this port manages. No other threads exist in
-        // this single-threaded event loop, so blocking/restoring the process-wide signal
-        // mask here is race-free.
+        // SIGPIPE safety: unlike file fanout fds (which never raise SIGPIPE),
+        // sibling stdin pipes (Phase 10) CAN have their reader go away
+        // mid-stream (e.g. a downstream graph task exits early). write() to a
+        // pipe whose read-end is closed raises SIGPIPE, and the port's global
+        // SIGPIPE handler (installed to detect death of the Erlang<->port
+        // communication pipe, see exec.hpp::gotsignal) treats ANY SIGPIPE as a
+        // reason to shut the entire port down -- not just the one fd that
+        // failed. Block SIGPIPE for the duration of these fanout writes so a
+        // closed sibling pipe surfaces as a normal EPIPE errno (already handled
+        // below) instead of killing every process this port manages. No other
+        // threads exist in this single-threaded event loop, so
+        // blocking/restoring the process-wide signal mask here is race-free.
         if (!ci.fanout_fds[stream_id].empty()) {
           sigset_t sigpipe_set, old_set;
           sigemptyset(&sigpipe_set);
@@ -625,8 +634,8 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
             }
           }
 
-          // Discard any SIGPIPE that became pending while blocked (don't let it fire
-          // the moment we unblock), then restore the previous mask.
+          // Discard any SIGPIPE that became pending while blocked (don't let it
+          // fire the moment we unblock), then restore the previous mask.
           sigset_t pending;
           sigpending(&pending);
           if (sigismember(&pending, SIGPIPE)) {
@@ -656,7 +665,7 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
     check_child_exit(ci.cmd_pid);
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 static int getpty(int& fdmp, ei::StringBuffer<128>& err) {
   int fdm;
   int rc;
@@ -688,11 +697,16 @@ static int getpty(int& fdmp, ei::StringBuffer<128>& err) {
   return 0;
 }
 
-//------------------------------------------------------------------------------
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 #ifdef HAVE_CAP
 // Placeholder for decoding capability names passed in the "run child" command
-// awk '/^#define +CAP_LAST_CAP/{exit} /^#define +CAP_.*/{gsub("CAP_", "", $2); printf("\"%-20s // %d\n", tolower($2)",", $3)}' /usr/include/linux/capability.h
+// awk '
+//  /^#define +CAP_LAST_CAP/{exit}
+//  /^#define +CAP_.*/{
+//    gsub("CAP_", "", $2);
+//    printf("\"%-20s // %d\n", tolower($2)",", $3)
+//  }' /usr/include/linux/capability.h
 //
 const char* Caps::s_cap_name[] = {
   "chown",                // 0
@@ -743,7 +757,7 @@ std::unordered_map<cap_value_t, std::string> Caps::s_cap_i2s;
 
 #endif
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool propagate_caps(CmdOptions const& op, ei::StringBuffer<128>& err)
 {
 #ifdef HAVE_CAP
@@ -834,15 +848,16 @@ pid_t start_child(CmdOptions& op, std::string& error)
       return -1;
     }
 
-    // Configure PTY termios and winsz on the slave *before* fork() to
-    // eliminate the race condition (issue #193) where the parent writes to
-    // the master fd before the child has a chance to disable echo.
+    // Configure PTY termios and winsz on the slave *before* fork() to eliminate
+    // the race condition (issue #193) where the parent writes to the master fd
+    // before the child has a chance to disable echo.
     //
     // On Linux, tcsetattr on the master fd propagates directly to the slave's
-    // line discipline and the settings are preserved even with no slave fd open.
-    // On macOS, we must open the slave (with O_NOCTTY) to configure termios;
-    // we keep it open until after fork() so the settings are not discarded,
-    // then close it in the parent after fork(); the child uses it directly.
+    // line discipline and the settings are preserved even with no slave fd
+    // open. On macOS, we must open the slave (with O_NOCTTY) to configure
+    // termios; we keep it open until after fork() so the settings are not
+    // discarded, then close it in the parent after fork(); the child uses it
+    // directly.
     #ifdef __APPLE__
     {
       char pts_name_pre[256];
@@ -900,18 +915,20 @@ pid_t start_child(CmdOptions& op, std::string& error)
     int  cfd = op.stream_fd(i);
     int* sfd = stream_fd[i];
 
-    // Sibling-to-sibling piping (graph tasks): if this task's stdin is already connected
-    // to an upstream sibling's stdout fanout list (via exec_graph:allocate_sibling_pipes/1),
-    // use that pre-opened read-end directly instead of creating a new REDIRECT_ERL pipe.
-    // This takes priority over the normal stdin redirect switch below.
+    // Sibling-to-sibling piping (graph tasks): if this task's stdin is already
+    // connected to an upstream sibling's stdout fanout list (via
+    // exec_graph:allocate_sibling_pipes/1), use that pre-opened read-end
+    // directly instead of creating a new REDIRECT_ERL pipe. This takes priority
+    // over the normal stdin redirect switch below.
     if (i == STDIN_FILENO && op.stdin_from_sibling() >= 0) {
       sfd[RD] = op.stdin_from_sibling();
       DEBUG(debug, "  Redirecting [%s -> sibling pipe:{r=%d}]", stream_name(i), sfd[RD]);
       continue;
     }
 
-    // If fanout files/sibling-pipes are present but primary redirect is not ERL, force pipe
-    // creation so that process_pid_output runs and can write to fanout destinations.
+    // If fanout files/sibling-pipes are present but primary redirect is not
+    // ERL, force pipe creation so that process_pid_output runs and can write to
+    // fanout destinations.
     bool has_fanout = !op.stream_extra_files(i).empty() ||
                (i != STDIN_FILENO && !op.sibling_stdin_writes(i).empty());
     bool primary_is_erl = (cfd == REDIRECT_ERL);
@@ -965,12 +982,15 @@ pid_t start_child(CmdOptions& op, std::string& error)
     }
 
     // If fanout files are present but the primary redirect is NOT REDIRECT_ERL,
-    // force pipe creation so process_pid_output will run. The pipe data will be:
-    // - Forwarded to Erlang ONLY if the user explicitly requested it (via stdout/stderr option)
+    // force pipe creation so process_pid_output will run. The pipe data will
+    // be:
+    // - Forwarded to Erlang ONLY if the user explicitly requested it (via
+    //   stdout/stderr option)
     // - Fanned out to files regardless via write() in process_pid_output
     if (has_fanout && !primary_is_erl && i != STDIN_FILENO) {
-      // Overwrite the primary redirect to be a pipe, so process_pid_output runs.
-      // We mark this so that process_pid_output won't send data to Erlang, only to fanout files.
+      // Overwrite the primary redirect to be a pipe, so process_pid_output
+      // runs. We mark this so that process_pid_output won't send data to
+      // Erlang, only to fanout files.
       if (open_pipe(sfd, stream_name(i), err) < 0) {
         error = err.c_str();
         return -1;
@@ -981,10 +1001,11 @@ pid_t start_child(CmdOptions& op, std::string& error)
           stream_name(i), fd_type(cfd).c_str());
     }
 
-    // Multi-destination file fanout (stdout_files/stderr_files): open every extra
-    // destination file now, at spawn time, independent of the primary redirect above.
-    // Opened fds are written back onto `op` so the RUN case in exec.cpp can read them
-    // via po.opened_fanout_fds(i) and thread them into CmdInfo::fanout_fds.
+    // Multi-destination file fanout (stdout_files/stderr_files): open every
+    // extra destination file now, at spawn time, independent of the primary
+    // redirect above. Opened fds are written back onto `op` so the RUN case in
+    // exec.cpp can read them via po.opened_fanout_fds(i) and thread them into
+    // CmdInfo::fanout_fds.
     for (auto& dest : op.stream_extra_files(i)) {
       FileOpenFlag flag = dest.append ? APPEND : TRUNCATE;
       int extra_fd = open_file(dest.path.c_str(), flag, stream_name(i), err, dest.mode);
@@ -1002,13 +1023,14 @@ pid_t start_child(CmdOptions& op, std::string& error)
           stream_name(i), dest.path.c_str(), extra_fd, dest.append ? " (append)" : " (truncate)");
     }
 
-    // Sibling-to-sibling piping (graph tasks): fold each downstream sibling's stdin
-    // pipe write-end into this stream's fanout fd list. The write-ends were pre-opened
-    // by Erlang (exec_graph:allocate_sibling_pipes/1) and handed to us via the
-    // {stdout_sibling_pipes, [{ConsumerId, WriteFd}, ...]} / stderr_sibling_pipes option.
-    // Once in opened_fanout_fds, process_pid_output's existing fanout loop writes to them
-    // on every chunk with zero additional code -- they're indistinguishable from file
-    // fanout fds at the write layer.
+    // Sibling-to-sibling piping (graph tasks): fold each downstream sibling's
+    // stdin pipe write-end into this stream's fanout fd list. The write-ends
+    // were pre-opened by Erlang (exec_graph:allocate_sibling_pipes/1) and
+    // handed to us via the {stdout_sibling_pipes, [{ConsumerId, WriteFd}, ...]}
+    // / stderr_sibling_pipes option. Once in opened_fanout_fds,
+    // process_pid_output's existing fanout loop writes to them on every chunk
+    // with zero additional code -- they're indistinguishable from file fanout
+    // fds at the write layer.
     if (i != STDIN_FILENO) {
       for (auto& [consumer_id, write_fd] : op.sibling_stdin_writes(i)) {
         op.add_opened_fanout_fd(i, write_fd);
@@ -1121,9 +1143,10 @@ pid_t start_child(CmdOptions& op, std::string& error)
         close(fd);
       else if (sfd[crw] >= 0) {       // Child end of the parent pipe
         dup2(sfd[crw], fd);
-        // Don't close sfd[crw] here, since if the same fd is used for redirecting
-        // stdout and stdin (e.g. /dev/null) if won't work correctly. Instead the loop
-        // following this one will close all extra fds.
+        // Don't close sfd[crw] here, since if the same fd is used for
+        // redirecting stdout and stdin (e.g. /dev/null) if won't work
+        // correctly. Instead the loop following this one will close all extra
+        // fds.
 
         //setlinebuf(stdout);                       // Set line buffering
       }
@@ -1135,15 +1158,15 @@ pid_t start_child(CmdOptions& op, std::string& error)
     if (stream_fd[STDERR_FILENO][WR] == REDIRECT_STDOUT)
       dup2(STDOUT_FILENO, STDERR_FILENO);
 
-    // Note: we don't need to close fds inherited from parent
-    // because they were open with O_CLOEXEC or FD_CLOEXEC and
-    // will be automatically closed in the execve(2) call below
+    // Note: we don't need to close fds inherited from parent because they were
+    // open with O_CLOEXEC or FD_CLOEXEC and will be automatically closed in the
+    // execve(2) call below
 
     if (op.pty()) {
       // Termios (echo/opts) and winsz were already set on the slave in the
-      // parent before fork() and persist in the kernel's line discipline.
-      // Here we only need to become a session leader and claim the slave
-      // pty as our controlling terminal.
+      // parent before fork() and persist in the kernel's line discipline. Here
+      // we only need to become a session leader and claim the slave pty as our
+      // controlling terminal.
 
       // Make the current process a new session leader
       setsid();
@@ -1174,11 +1197,11 @@ pid_t start_child(CmdOptions& op, std::string& error)
       pid_t gid = op.group() ? op.group() : getpid();
       if (setpgid(0, gid) < 0) {
         int group_errno = errno;
-        // The parent also assigns this group immediately after fork(). On
-        // macOS the child's concurrent call can fail even when the parent
-        // already established the requested group. Verify the resulting group
-        // before treating the failure as fatal; do not retry or accept a child
-        // that remains in a different group.
+        // The parent also assigns this group immediately after fork(). On macOS
+        // the child's concurrent call can fail even when the parent already
+        // established the requested group. Verify the resulting group before
+        // treating the failure as fatal; do not retry or accept a child that
+        // remains in a different group.
         if (getpgrp() != gid) {
           errno = group_errno;
           err.write("Cannot set effective group to %d", op.group());
@@ -1273,17 +1296,16 @@ pid_t start_child(CmdOptions& op, std::string& error)
 
   DEBUG(debug > 1, "Spawned child pid %d", pid);
 
-  // Either the parent or the child could use setpgid() to change
-  // the process group ID of the child. However, because the scheduling
-  // of the parent and child is indeterminate after a fork(), we can’t
-  // rely on the parent changing the child’s process group ID before the
-  // child does an exec(); nor can we rely on the child changing its
-  // process group ID before the parent tries to send any job-control
-  // signals to it (dependence on either one of these behaviors would
-  // result in a race condition). Therefore, here the parent and the
-  // child process both call setpgid() to change the child’s process
-  // group ID to the same value immediately after a fork(), and the
-  // parent ignores any occurrence of the EACCES error on the setpgid() call.
+  // Either the parent or the child could use setpgid() to change the process
+  // group ID of the child. However, because the scheduling of the parent and
+  // child is indeterminate after a fork(), we can’t rely on the parent changing
+  // the child’s process group ID before the child does an exec(); nor can we
+  // rely on the child changing its process group ID before the parent tries to
+  // send any job-control signals to it (dependence on either one of these
+  // behaviors would result in a race condition). Therefore, here the parent and
+  // the child process both call setpgid() to change the child’s process group
+  // ID to the same value immediately after a fork(), and the parent ignores any
+  // occurrence of the EACCES error on the setpgid() call.
 
   if (!op.pty_owns_group() && op.group() != std::numeric_limits<int>::max()) {
     pid_t gid = op.group() ? op.group() : pid;
@@ -1303,7 +1325,8 @@ pid_t start_child(CmdOptions& op, std::string& error)
     if (fd >= 0 && fd != dev_null) {
       DEBUG(debug, "  Parent closing pid %d pipe %s end (fd=%d)",
           pid, i==STDIN_FILENO ? "reading" : "writing", fd);
-      close_fd_if_open(fd); // Close stdin/reading or stdout(err)/writing end of the child pipe
+      // Close stdin/reading or stdout(err)/writing end of the child pipe
+      close_fd_if_open(fd);
     }
 
     if (sfd[wr] >= 0 && sfd[wr] != dev_null) {
@@ -1322,7 +1345,7 @@ pid_t start_child(CmdOptions& op, std::string& error)
   return pid;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
 {
   bool use_kill = false;
@@ -1336,7 +1359,8 @@ int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
     // There was already an attempt to kill it.
     if (now.diff(ci.deadline) > 0) {
       DEBUG(debug,
-          "PID %d: more than %ds elapsed since the kill attempt by pid %d: executing SIGKILL",
+          "PID %d: more than %ds elapsed since the kill attempt by pid %d: "
+          "executing SIGKILL",
           ci.cmd_pid, KILL_TIMEOUT_SEC, ci.kill_cmd_pid);
       erl_exec_kill(ci.kill_group ? -ci.cmd_gid : ci.cmd_pid, SIGKILL, SRCLOC);
       if (ci.kill_cmd_pid > 0)
@@ -1362,8 +1386,8 @@ int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
             true     // this is a custom kill command
            );
 
-    if (debug > 3 || co.dbg() > 3)
-      co.stream_redirect(STDERR_FILENO, REDIRECT_NONE); // Don't redirect STDERR of the kill command
+    if (debug > 3 || co.dbg() > 3) // Don't redirect STDERR of the kill command
+      co.stream_redirect(STDERR_FILENO, REDIRECT_NONE);
 
     std::string err;
     ci.kill_cmd_pid = start_child(co, err);
@@ -1417,7 +1441,7 @@ int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
   return 0;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 void stop_child(pid_t pid, int transId, const TimeVal& now)
 {
   int n = 0;
@@ -1433,7 +1457,7 @@ void stop_child(pid_t pid, int transId, const TimeVal& now)
   stop_child(it->second, transId, now);
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 static int send_std_error(int err, bool notify, int transId)
 {
   if (err == 0) {
@@ -1461,11 +1485,11 @@ static int send_std_error(int err, bool notify, int transId)
   return err;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int kill_child(pid_t pid, int signal, int transId, bool notify)
 {
-  // We can't use -pid here to kill the whole process group, because our process is
-  // the group leader.
+  // We can't use -pid here to kill the whole process group, because our process
+  // is the group leader.
   int err = erl_exec_kill(pid, signal, SRCLOC);
   switch (err) {
     case EINVAL:
@@ -1478,7 +1502,7 @@ int kill_child(pid_t pid, int signal, int transId, bool notify)
   return err;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 void close_stdin(CmdInfo& ci)
 {
   int& fd = ci.stream_fd[STDIN_FILENO];
@@ -1492,7 +1516,7 @@ void close_stdin(CmdInfo& ci)
   ci.stdin_queue.clear();
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 void erase_child(MapChildrenT::iterator& it)
 {
   // Use safe close to prevent double-close vulnerabilities
@@ -1501,10 +1525,11 @@ void erase_child(MapChildrenT::iterator& it)
       DEBUG(debug, "Closing pid %d's %s", it->first, stream_name(i));
       safe_close_fd(it->second.stream_fd[i]);
     }
-    // Fanout destination files (stdout_files/stderr_files): opened once at spawn,
-    // closed once here at reap. Independent of the primary stream_fd's lifecycle --
-    // process_pid_output() closes stream_fd on EOF-of-pipe-to-Erlang, which must NOT
-    // touch these, since they're separate file destinations, not tied to that pipe.
+    // Fanout destination files (stdout_files/stderr_files): opened once at
+    // spawn, closed once here at reap. Independent of the primary stream_fd's
+    // lifecycle -- process_pid_output() closes stream_fd on
+    // EOF-of-pipe-to-Erlang, which must NOT touch these, since they're separate
+    // file destinations, not tied to that pipe.
     for (int fd : it->second.fanout_fds[i])
       if (fd >= 0) close_fd_if_open(fd);
   }
@@ -1512,7 +1537,7 @@ void erase_child(MapChildrenT::iterator& it)
   children.erase(it);
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int check_children(const TimeVal& now, bool& isTerminated, bool notify)
 {
   DEBUG(debug > 2, "Checking %ld running children (exited count=%ld)",
@@ -1534,40 +1559,46 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
     if (i != children.end()) {
       for(int stream_id=STDOUT_FILENO; stream_id <= STDERR_FILENO; ++stream_id)
         process_pid_output(i->second, stream_id, std::numeric_limits<int>::max());
-      // Override status code if termination was requested by Erlang (but NOT if the kill
-      // was instead triggered by our own {timeout, Ms} watchdog -- that should still be
-      // reported as an abnormal exit, not masked to a clean 0/normal status).
+      // Override status code if termination was requested by Erlang (but NOT if
+      // the kill was instead triggered by our own {timeout, Ms} watchdog --
+      // that should still be reported as an abnormal exit, not masked to a
+      // clean 0/normal status).
       PidStatusT ps(it->first,
         (i->second.sigterm && !i->second.timed_out)
         ? 0 // Override status code if termination was requested by Erlang
         : i->second.success_code && !it->second
           ? i->second.success_code // Override success status code
           : it->second);
-      // The process exited and it requires to kill all other processes in the group.
-      // Initiate group cleanup: send SIGTERM and set deadline for escalation to SIGKILL.
+      // The process exited and it requires to kill all other processes in the
+      // group. Initiate group cleanup: send SIGTERM and set deadline for
+      // escalation to SIGKILL.
       if (i->second.kill_group && i->second.cmd_gid != std::numeric_limits<int>::max() && i->second.cmd_gid) {
         if (!i->second.grp_clean_sigterm) {
-          erl_exec_kill(-(i->second.cmd_gid), SIGTERM, SRCLOC); // Kill all children in this group
+          // Kill all children in this group
+          erl_exec_kill(-(i->second.cmd_gid), SIGTERM, SRCLOC);
           i->second.grp_clean_sigterm = true;
           i->second.grp_clean_deadline.set(now, i->second.kill_timeout);
           DEBUG(debug, "PID %d: initiated group cleanup (gid=%d, timeout=%ds)",
                 i->second.cmd_pid, i->second.cmd_gid, i->second.kill_timeout);
-          // Fall through and report the leader's exit; group cleanup continues asynchronously
+          // Fall through and report the leader's exit; group cleanup continues
+          // asynchronously
         }
       }
 
-      // Graph pipeline: kill the rest of the group only on *abnormal* exit (signaled, non-zero
-      // exit code, or unknown/already-gone status), never on a clean zero-exit completion, and
-      // never when Erlang itself requested the termination (sigterm). This differs from
-      // kill_group above, which fires unconditionally on any exit of that task.
+      // Graph pipeline: kill the rest of the group only on *abnormal* exit
+      // (signaled, non-zero exit code, or unknown/already-gone status), never
+      // on a clean zero-exit completion, and never when Erlang itself requested
+      // the termination (sigterm). This differs from kill_group above, which
+      // fires unconditionally on any exit of that task.
       if (i->second.graph_group && !i->second.sigterm &&
           i->second.cmd_gid != std::numeric_limits<int>::max() && i->second.cmd_gid) {
         int status = it->second;
-        bool abnormal = status < 0 ||                                  // unknown / already gone (ESRCH)
-                         WIFSIGNALED(status) ||                         // killed by a signal
-                         (WIFEXITED(status) && WEXITSTATUS(status) != 0); // non-zero exit code
-        if (abnormal)
-          erl_exec_kill(-(i->second.cmd_gid), SIGTERM, SRCLOC); // Kill all children in this group
+        bool abnormal =
+          status < 0 ||                                    // unknown / already gone (ESRCH)
+          WIFSIGNALED(status) ||                           // killed by a signal
+          (WIFEXITED(status) && WEXITSTATUS(status) != 0); // non-zero exit code
+        if (abnormal) // Kill all children in this group
+          erl_exec_kill(-(i->second.cmd_gid), SIGTERM, SRCLOC);
       }
 
       if (notify && i->second.want_stats) {
@@ -1581,9 +1612,9 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
         isTerminated = 1;
         return -1;
       }
-      // Don't erase the child yet if group cleanup is in progress.
-      // The SIGKILL escalation check in check_child() needs the CmdInfo
-      // to track the cleanup deadline and escalate if necessary.
+      // Don't erase the child yet if group cleanup is in progress. The SIGKILL
+      // escalation check in check_child() needs the CmdInfo to track the
+      // cleanup deadline and escalate if necessary.
       if (!i->second.grp_clean_sigterm)
         erase_child(i);
     } else if ((j = transient_pids.find(it->first)) != transient_pids.end()) {
@@ -1603,21 +1634,23 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
     it = exited_children.erase(it);
   }
 
-  // Erase group leaders that are pending cleanup once their process group is gone.
-  // The leader has already been reaped and reported at this point (grp_clean_sigterm is only
-  // set on the exit path), so its entry has no further purpose. Group liveness is checked
-  // against the kernel rather than the <children> map: unmanaged descendants (forked by the
-  // command itself, not started via exec:run) are not tracked there (see issue #216).
-  // This must not depend on grp_clean_sigkill: members that exit on SIGTERM never trigger
+  // Erase group leaders that are pending cleanup once their process group is
+  // gone. The leader has already been reaped and reported at this point
+  // (grp_clean_sigterm is only set on the exit path), so its entry has no
+  // further purpose. Group liveness is checked against the kernel rather than
+  // the <children> map: unmanaged descendants (forked by the command itself,
+  // not started via exec:run) are not tracked there (see issue #216). This must
+  // not depend on grp_clean_sigkill: members that exit on SIGTERM never trigger
   // the SIGKILL escalation.
   for (auto it = children.begin(); it != children.end(); ) {
     if (it->second.grp_clean_sigterm && it->second.kill_group) {
-      // The leader's pid is also the pgid, so it cannot be reused while the group exists.
+      // The leader's pid is also the pgid, so it cannot be reused while the
+      // group exists.
       int r = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
       bool group_alive = r == 0 || errno != ESRCH;
-      // Once SIGKILL was sent and its grace period has elapsed, stop tracking the leader even
-      // if the group still exists (e.g. a member stuck in uninterruptible sleep), so that its
-      // CmdInfo cannot leak.
+      // Once SIGKILL was sent and its grace period has elapsed, stop tracking
+      // the leader even if the group still exists (e.g. a member stuck in
+      // uninterruptible sleep), so that its CmdInfo cannot leak.
       bool sigkill_expired = it->second.grp_clean_sigkill &&
                              !it->second.grp_clean_deadline.zero() &&
                              it->second.grp_clean_deadline.diff(now) <= 0;
@@ -1641,10 +1674,12 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
   return 0;
 }
 
-//------------------------------------------------------------------------------
-// Reap a pid via wait4() (capturing rusage when the caller wants stats) if available on
-// this platform, else fall back to plain waitpid(). Only wraps the *syscall itself*; the
-// WNOHANG/EINTR retry loop and all status-interpretation logic stays at each call site.
+//-----------------------------------------------------------------------------
+// Reap a pid via wait4() (capturing rusage when the caller wants stats) if
+// available on this platform, else fall back to plain waitpid(). Only wraps the
+// *syscall itself*; the WNOHANG/EINTR retry loop and all status-interpretation
+// logic stays at each call site.
+//-----------------------------------------------------------------------------
 static pid_t reap_pid(
   pid_t pid, int& status,
   [[maybe_unused]] bool want_stats,
@@ -1665,12 +1700,14 @@ static pid_t reap_pid(
   return ret;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 // Escalate pending group cleanup to SIGKILL once its deadline has passed.
 //
-// This must run regardless of whether the group leader is still alive: by the time group
-// cleanup is pending the leader has normally been reaped, so a liveness probe on its pid
-// returns ESRCH, but group members may still be ignoring SIGTERM (see issue #215).
+// This must run regardless of whether the group leader is still alive: by the
+// time group cleanup is pending the leader has normally been reaped, so a
+// liveness probe on its pid returns ESRCH, but group members may still be
+// ignoring SIGTERM (see issue #215).
+//-----------------------------------------------------------------------------
 static void check_group_cleanup_escalation(const TimeVal& now, pid_t pid, CmdInfo& cmd)
 {
   if (cmd.grp_clean_sigterm && !cmd.grp_clean_sigkill &&
@@ -1684,7 +1721,7 @@ static void check_group_cleanup_escalation(const TimeVal& now, pid_t pid, CmdInf
   }
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
 {
   if (pid == self_pid)    // Safety check. Never kill itself
@@ -1692,15 +1729,16 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
 
   check_group_cleanup_escalation(now, pid, cmd);
 
-  // Hardening against the dual-reap race: if a SIGCHLD-driven check_child_exit()
-  // already recorded this pid's exit earlier in this same event-loop tick (or an
-  // earlier one not yet drained from exited_children), don't re-probe/re-waitpid
-  // it here. Without this guard, this liveness-probe-then-waitpid path and
-  // check_child_exit()'s EOF/SIGCHLD-driven path could both attempt waitpid(2)
-  // for the same pid; the loser gets ECHILD and (depending on timing) could
-  // silently drop the exit notification. check_child_exit() already has an
-  // equivalent guard; mirror it here so neither call site needs to "win" a race
-  // that's cheap to avoid entirely.
+  // Hardening against the dual-reap race: if a SIGCHLD-driven
+  // check_child_exit() already recorded this pid's exit earlier in this same
+  // event-loop tick (or an earlier one not yet drained from exited_children),
+  // don't re-probe/re-waitpid it here. Without this guard, this
+  // liveness-probe-then-waitpid path and check_child_exit()'s
+  // EOF/SIGCHLD-driven path could both attempt waitpid(2) for the same pid; the
+  // loser gets ECHILD and (depending on timing) could silently drop the exit
+  // notification. check_child_exit() already has an equivalent guard; mirror it
+  // here so neither call site needs to "win" a race that's cheap to avoid
+  // entirely.
   if (exited_children.find(pid) != exited_children.end())
     return;
 
@@ -1714,10 +1752,11 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
     }
 
     // Wall-clock watchdog: kill the process if it has run longer than its
-    // {timeout, Ms} option allowed. Independent of the post-stop deadline above --
-    // this one is set once at spawn time and fires on its own, reusing stop_child's
-    // SIGTERM->SIGKILL escalation once triggered. Only trigger once (!cmd.sigterm
-    // guards against re-issuing stop_child every tick once the kill is in flight).
+    // {timeout, Ms} option allowed. Independent of the post-stop deadline
+    // above. This one is set once at spawn time and fires on its own, reusing
+    // stop_child's SIGTERM->SIGKILL escalation once triggered. Only trigger
+    // once (!cmd.sigterm guards against re-issuing stop_child every tick once
+    // the kill is in flight).
     if (!cmd.run_deadline.zero() && cmd.run_deadline.diff(now) <= 0 && !cmd.sigterm) {
       DEBUG(debug, "Pid %d exceeded timeout, stopping", pid);
       cmd.timed_out = true;
@@ -1752,7 +1791,7 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
   }
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 void check_child_exit(pid_t pid)
 {
   int status = 0;
@@ -1764,8 +1803,9 @@ void check_child_exit(pid_t pid)
   if (exited_children.find(pid) != exited_children.end())
     return;
 
-  // Look up CmdInfo (if still tracked) so we can capture rusage/wall-time for the stats
-  // message, and so the eventual stats message can be sent before erase_child() runs.
+  // Look up CmdInfo (if still tracked) so we can capture rusage/wall-time for
+  // the stats message, and so the eventual stats message can be sent before
+  // erase_child() runs.
   auto   it_ci       = children.find(pid);
   bool   want_stats  = (it_ci != children.end()) && it_ci->second.want_stats;
   rusage ru{};
@@ -1796,7 +1836,7 @@ void check_child_exit(pid_t pid)
   }
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int send_pid_list(int transId, const MapChildrenT& _children)
 {
   // Reply: {TransId, [OsPid::integer()]}
@@ -1810,7 +1850,7 @@ int send_pid_list(int transId, const MapChildrenT& _children)
   return eis.write();
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int send_error_str(int transId, bool asAtom, const char* fmt, ...)
 {
   char str[MAXATOMLEN];
@@ -1828,7 +1868,7 @@ int send_error_str(int transId, bool asAtom, const char* fmt, ...)
   return eis.write();
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int send_pid(int transId, pid_t pid)
 {
   eis.reset();
@@ -1840,7 +1880,7 @@ int send_pid(int transId, pid_t pid)
   return eis.write();
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int send_ok(int transId, long value)
 {
   eis.reset();
@@ -1856,7 +1896,7 @@ int send_ok(int transId, long value)
   return eis.write();
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int send_pid_status_term(const PidStatusT& stat)
 {
   eis.reset();
@@ -1869,13 +1909,15 @@ int send_pid_status_term(const PidStatusT& stat)
   return eis.write();
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 // {0, {pid_stats, OsPid, WallMs, HaveRusage, UtimeUs, StimeUs, MaxrssKb}}
-// Written to the port immediately before send_pid_status_term for the same pid (same
-// check_children reap-loop iteration), so Erlang always receives stats before the final
-// exit notification -- ordering guaranteed by port FIFO semantics. UtimeUs/StimeUs/MaxrssKb
-// are only meaningful when HaveRusage is true (platforms without wait4(), see HAVE_WAIT4,
-// still get WallMs via this message but zero/absent rusage fields).
+// Written to the port immediately before send_pid_status_term for the same pid
+// (same check_children reap-loop iteration), so Erlang always receives stats
+// before the final exit notification -- ordering guaranteed by port FIFO
+// semantics. UtimeUs/StimeUs/MaxrssKb are only meaningful when HaveRusage is
+// true (platforms without wait4(), see HAVE_WAIT4, still get WallMs via this
+// message but zero/absent rusage fields).
+//-----------------------------------------------------------------------------
 int send_pid_stats_term(pid_t pid, int64_t wall_ms, bool have_rusage, const struct rusage& ru)
 {
   eis.reset();
@@ -1900,11 +1942,12 @@ int send_pid_stats_term(pid_t pid, int64_t wall_ms, bool have_rusage, const stru
   return eis.write();
 }
 
-//------------------------------------------------------------------------------
-// {0, {group_exit, OsPid, GroupPgid, ok | timeout}}
-// Sent once the process group of a kill_group command has emptied (ok), or when a member
-// is still alive after the SIGKILL grace period (timeout). Erlang forwards it to the owner
+//-----------------------------------------------------------------------------
+// {0, {group_exit, OsPid, GroupPgid, ok | timeout}} Sent once the process group
+// of a kill_group command has emptied (ok), or when a member is still alive
+// after the SIGKILL grace period (timeout). Erlang forwards it to the owner
 // when the command was started with notify_group_exit. See issue #217.
+//-----------------------------------------------------------------------------
 int send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out)
 {
   eis.reset();
@@ -1930,7 +1973,7 @@ int send_ospid_output(int pid, const char* type, const char* data, int len)
   return eis.write();
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 bool set_cloexec_flag(int fd, bool value)
 {
   int oldflags = fcntl(fd, F_GETFD, 0);
@@ -1946,7 +1989,7 @@ bool set_cloexec_flag(int fd, bool value)
   return res;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int open_file(const char* file, FileOpenFlag flag, const char* stream,
         ei::StringBuffer<128>& err, int mode)
 {
@@ -1963,7 +2006,7 @@ int open_file(const char* file, FileOpenFlag flag, const char* stream,
   return fd;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int open_pipe(int fds[2], const char* stream, ei::StringBuffer<128>& err)
 {
 #ifdef HAVE_PIPE2
@@ -1992,11 +2035,10 @@ int open_pipe(int fds[2], const char* stream, ei::StringBuffer<128>& err)
   return 0;
 }
 
-//------------------------------------------------------------------------------
-// This exists just to make sure that we don't inadvertently do a
-// kill(-1, SIGKILL), which will cause all kinds of bad things to
-// happen.
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
+// This exists just to make sure that we don't inadvertently do a kill(-1,
+// SIGKILL), which will cause all kinds of bad things to happen.
+//-----------------------------------------------------------------------------
 int erl_exec_kill(pid_t pid, int signal, const char* srcloc) {
   if (pid == -1 || pid == 0) {
     DEBUG(debug, "kill(%d, %d) attempt prohibited!%s", pid, signal, srcloc);
@@ -2011,7 +2053,7 @@ int erl_exec_kill(pid_t pid, int signal, const char* srcloc) {
   return r;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int set_nonblock_flag(pid_t pid, int fd, bool value)
 {
   int oldflags = fcntl(fd, F_GETFL, 0);
@@ -2032,7 +2074,7 @@ int set_nonblock_flag(pid_t pid, int fd, bool value)
   return ret;
 }
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 int CmdOptions::ei_decode(bool getcmd)
 {
   // {Cmd::string()|binary()|[string()|binary()], [Option]}
@@ -2551,11 +2593,10 @@ int CmdOptions::ei_decode(bool getcmd)
       }
 
       case GRAPH_PLAN: {
-        // TODO: Implement graph plan decoder
-        // For now, just acknowledge the option exists (placeholder)
-        // Full implementation needed in Phase 2
-        // Erlang-side plan carries #{tasks := [...], sinks := #{...}, run_options := [...]},
-        // but C++ only needs to decode the "tasks" key:
+        // TODO: Implement graph plan decoder For now, just acknowledge the
+        // option exists (placeholder) Full implementation needed in Phase 2
+        // Erlang-side plan carries #{tasks := [...], sinks := #{...},
+        // run_options := [...]}, but C++ only needs to decode the "tasks" key:
         //   - sinks: SinkId => delivery_target (self/Pid/{'fun',Fun}) resolution is a pure
         //     Erlang-side concern (exec_graph:deliver_sink/5) and is never decoded here.
         //   - run_options: already consumed on the Erlang side when building spawn options.
@@ -2586,8 +2627,10 @@ int CmdOptions::ei_decode(bool getcmd)
 
           // Skip value (recursively if needed)
           [[maybe_unused]] int val_type = eis.decodeType(arity);
-          // This is a simplified skip - full implementation would properly decode
-          // TODO: Implement proper value skipping or full graph plan decoding
+          // This is a simplified skip - full implementation would properly
+          // decode.
+          // TODO: Implement proper value skipping or full graph plan
+          // decoding
         }
 
         break;
@@ -2596,10 +2639,11 @@ int CmdOptions::ei_decode(bool getcmd)
       case STDOUT_FILES:
       case STDERR_FILES: {
         // {stdout_files, [{Path::string(), [Options]} | Path::string(), ...]}
-        // Multi-destination file fanout: in addition to the primary {stdout, ...} redirect
-        // (if any), fan out every chunk to all of these files too (native, no Erlang round-trip).
-        // Per-file Options grammar is identical to the arity-3 {stdout, Path, [Options]} form
-        // above: append atom | {mode, Int} tuple.
+        // Multi-destination file fanout: in addition to the primary {stdout,
+        // ...} redirect (if any), fan out every chunk to all of these files too
+        // (native, no Erlang round-trip). Per-file Options grammar is identical
+        // to the arity-3 {stdout, Path, [Options]} form above: append atom |
+        // {mode, Int} tuple.
         int stream_idx = (opt == STDOUT_FILES) ? STDOUT_FILENO : STDERR_FILENO;
         int n = eis.decodeListSize();
         if (n < 0) {
@@ -2659,12 +2703,13 @@ int CmdOptions::ei_decode(bool getcmd)
       case STDERR_SIBLING_PIPES: {
         // {stdout_sibling_pipes, [{ConsumerId::atom(), WriteFd::integer()}, ...]}
         // {stderr_sibling_pipes, [{ConsumerId::atom(), WriteFd::integer()}, ...]}
-        // Graph-only: write-ends of sibling tasks' stdin pipes, pre-allocated by Erlang
-        // (exec_graph:allocate_sibling_pipes/1). These fds get appended to this task's
-        // stdout/stderr fanout list at spawn time (start_child), so every chunk this task
-        // produces is natively copied to each downstream sibling's stdin -- no
-        // Erlang round-trip. ConsumerId is accepted but not retained here (only the
-        // fd matters for fanout); it's informational for debug logging only.
+        // Graph-only: write-ends of sibling tasks' stdin pipes, pre-allocated
+        // by Erlang (exec_graph:allocate_sibling_pipes/1). These fds get
+        // appended to this task's stdout/stderr fanout list at spawn time
+        // (start_child), so every chunk this task produces is natively copied
+        // to each downstream sibling's stdin -- no Erlang round-trip.
+        // ConsumerId is accepted but not retained here (only the fd matters for
+        // fanout); it's informational for debug logging only.
         int stream_idx = (opt == STDOUT_SIBLING_PIPES) ? STDOUT_FILENO : STDERR_FILENO;
         int n = eis.decodeListSize();
         if (n < 0) {
@@ -2695,9 +2740,10 @@ int CmdOptions::ei_decode(bool getcmd)
 
       case STDIN_FROM_SIBLING: {
         // {stdin_from_sibling, ReadFd::integer()}
-        // Graph-only: read-end of this task's stdin pipe, pre-allocated by Erlang and
-        // already connected to an upstream sibling's stdout fanout list. start_child
-        // uses this fd directly for stdin instead of creating a new REDIRECT_ERL pipe.
+        // Graph-only: read-end of this task's stdin pipe, pre-allocated by
+        // Erlang and already connected to an upstream sibling's stdout fanout
+        // list. start_child uses this fd directly for stdin instead of creating
+        // a new REDIRECT_ERL pipe.
         long read_fd;
         if (eis.decodeInt(read_fd) < 0 || read_fd < 0) {
           m_err << op << " requires a non-negative integer fd";
@@ -2708,10 +2754,11 @@ int CmdOptions::ei_decode(bool getcmd)
       }
 
       case TIMEOUT:
-        // {timeout, Ms::int()} -- wall-clock watchdog: kill the process (via the same
-        // SIGTERM->SIGKILL escalation used by exec:stop/1) if it's still running Ms
-        // milliseconds after spawn. Distinct from kill_timeout, which only governs the
-        // escalation window *after* a stop/kill has already been requested.
+        // {timeout, Ms::int()} -- wall-clock watchdog: kill the process (via
+        // the same SIGTERM->SIGKILL escalation used by exec:stop/1) if it's
+        // still running Ms milliseconds after spawn. Distinct from
+        // kill_timeout, which only governs the escalation window *after* a
+        // stop/kill has already been requested.
         if (eis.decodeInt(m_timeout_ms) < 0 || m_timeout_ms < 0) {
           m_err << op << " - invalid value";
           return -1;
@@ -2719,13 +2766,15 @@ int CmdOptions::ei_decode(bool getcmd)
         break;
 
       case STATS:
-        // stats -- deliver {stats, OsPid, StatsMap} (rusage + wall-clock duration) to the
-        // owner just before the final exit notification. See CmdInfo::want_stats.
+        // stats -- deliver {stats, OsPid, StatsMap} (rusage + wall-clock
+        // duration) to the owner just before the final exit notification. See
+        // CmdInfo::want_stats.
         m_want_stats = true;
         break;
 
       case NOTIFY_GROUP_EXIT:
-        // Report the outcome of the process-group cleanup to the owner. See CmdInfo.
+        // Report the outcome of the process-group cleanup to the owner. See
+        // CmdInfo.
         m_notify_grp_exit = true;
         break;
 
@@ -2760,7 +2809,7 @@ int CmdOptions::ei_decode(bool getcmd)
 }
 
 
-//------------------------------------------------------------------------------
+//-----------------------------------------------------------------------------
 #ifdef HAVE_CAP
 std::string CmdOptions::caps_to_string() const {
   std::string s = "[";
