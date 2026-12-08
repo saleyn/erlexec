@@ -215,11 +215,11 @@ exec_run_many_test_() ->
     end,
   N =
     case os:getenv("RUN_COUNT") of
-      false  -> 200;  % Reduced from 900 for CI reliability
+      false  -> 900;  % Restored: Docker skip now prevents resource exhaustion
       X      -> list_to_integer(X)
     end,
   M = N*2,
-  % Calculate timeout based on concurrency: allow 100ms per process plus overhead
+  % Dynamic timeout scales with concurrency to handle variable CI performance
   Timeout = max(300, N div 2 + 100),
   {setup,
     fun()    -> erlexec_test_quiet:on(), {ok, Pid} = exec:start([{debug, Level}]), Pid end,
