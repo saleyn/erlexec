@@ -1204,7 +1204,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
         // remains in a different group.
         if (getpgrp() != gid) {
           errno = group_errno;
-          err.write("Cannot set effective group to %d", op.group());
+          err.write("Cannot set effective group to %d", gid);
           perror(err.c_str());
           exit(EXIT_FAILURE);
         }
