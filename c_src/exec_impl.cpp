@@ -1195,7 +1195,22 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
     // PTY children that own their session/group already got it from setsid().
     if (!op.pty_owns_group() && op.group() != std::numeric_limits<int>::max()) {
       pid_t gid = op.group() ? op.group() : getpid();
-      if (setpgid(0, gid) < 0) {
+      int attempts = 0;
+      int max_attempts = 3;  // Retry on macOS to handle race conditions
+      int result = -1;
+
+      while (attempts < max_attempts && result < 0) {
+        result = setpgid(0, gid);
+        if (result < 0) {
+          attempts++;
+          if (attempts < max_attempts) {
+            // Brief yield to let parent's setpgid() complete
+            usleep(1000);  // 1ms
+          }
+        }
+      }
+
+      if (result < 0) {
         int group_errno = errno;
         pid_t current_group = getpgrp();
         // The parent also assigns this group immediately after fork(). On macOS
@@ -1205,17 +1220,17 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
         // remains in a different group.
         if (current_group != gid) {
           fprintf(stderr, "Group join failed: requested=%d, got=%d, errno=%d, "
-                          "sid=%d, op.group()=%d\n",
-                          gid, current_group, group_errno, getsid(0), op.group());
+                          "attempts=%d, sid=%d, op.group()=%d\n",
+                          gid, current_group, group_errno, attempts, getsid(0), op.group());
           fflush(stderr);
           exit(EXIT_FAILURE);
         } else {
           // Group was set by parent even though our setpgid() failed
-          DEBUG(debug, "setpgid(0,%d) failed with errno=%d but group is correct",
-                gid, group_errno);
+          DEBUG(debug, "setpgid(0,%d) succeeded on attempt %d after %d attempts",
+                gid, attempts, max_attempts);
         }
       } else {
-        DEBUG(debug, "Successfully set group to %d", gid);
+        DEBUG(debug, "Successfully set group to %d on attempt %d", gid, attempts + 1);
       }
     }
 
