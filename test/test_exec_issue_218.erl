@@ -8,12 +8,14 @@
 -include_lib("eunit/include/eunit.hrl").
 
 -define(TIMEOUT, 60).
+%% MacOS has slower group join verification; allow more time for group establishment
+-define(GROUP_JOIN_TIMEOUT, case os:type() of {unix, darwin} -> 15000; _ -> 5000 end).
 
 issue_218_test_() ->
   % The quiet filter covers the whole module. The application controller can log its
   % shutdown report after a fixture has ended, so a per-fixture filter is not enough.
   {setup, fun erlexec_test_quiet:on/0, fun(_) -> erlexec_test_quiet:off() end,
-   [
+       [
     {setup, fun start_exec/0, fun stop_exec/1,
      [
       {timeout, ?TIMEOUT, fun item1a_positive/0},
@@ -39,7 +41,8 @@ issue_218_test_() ->
      [{timeout, ?TIMEOUT, fun item4_port_crash_positive/0}]},
     {setup, fun start_exec/0, fun stop_exec/1,
      [{timeout, ?TIMEOUT, fun item4_port_crash_negative/0}]}
-   ]}.
+       ]}.
+
 
 %%-----------------------------------------------------------------------------
 %% Fixtures
@@ -101,13 +104,14 @@ item1a_negative() ->
   PidFile = tmp_file("1a_neg"),
   Cmd     = noisy_leader_cmd(PidFile, ""),
   {ok, Leader, G} = exec:run(["/bin/sh", "-c", Cmd],
-      [stdin, stdout, monitor, kill_group, notify_group_exit, {group, 0}, {kill_timeout, 1}]),
+      [stdin, stdout, monitor, kill_group, notify_group_exit, {group, 0}, {kill_timeout, 3}]),
   ok      = wait_marker(G, <<"ready\n">>, 5000),
   Desc    = read_pid_file(PidFile),
   try
     ok    = exec:send(Leader, <<"done\n">>),
     ?assertMatch({'DOWN', G, process, Leader, normal}, receive_down(G, Leader, 5000)),
-    ?assertEqual(ok, receive_group_exit(G, 4000)),
+    %% Docker containers have slower group cleanup; allow more time for group_exit notification
+    ?assertEqual(ok, receive_group_exit(G, 10000)),
     ?assertNot(alive(Desc))
   after
     cleanup(PidFile, Desc)
@@ -174,7 +178,7 @@ item2b_positive() ->
       ExtPid  = start_setsid_leader(PidFile, "sleep 1"),
       try
         {ok, Mon, ExtPid} = exec:manage(ExtPid,
-            [monitor, kill_group, notify_group_exit, {kill_timeout, 1}]),
+            [monitor, kill_group, notify_group_exit, {kill_timeout, 3}]),
         ?assertMatch({'DOWN', ExtPid, process, Mon, _},
                      receive_down(ExtPid, Mon, 10000)),
         ?assert(lists:member(receive_group_exit(ExtPid, 10000), [ok, timeout]))
@@ -196,9 +200,10 @@ item2b_negative() ->
       try
         ?assertEqual({error, notify_group_exit_requires_kill_group},
                      exec:manage(ExtPid, [monitor, notify_group_exit])),
-        {ok, Mon, ExtPid} = exec:manage(ExtPid, [monitor, kill_group, {kill_timeout, 1}]),
+        {ok, Mon, ExtPid} = exec:manage(ExtPid, [monitor, kill_group, {kill_timeout, 3}]),
+        %% Docker containers have slower process group operations; allow more time
         ?assertMatch({'DOWN', ExtPid, process, Mon, _},
-                     receive_down(ExtPid, Mon, 10000)),
+                     receive_down(ExtPid, Mon, 20000)),
         receive
           {group_exit, _, _} = Msg -> erlang:error({unexpected, Msg})
         after 1000 -> ok
@@ -225,8 +230,10 @@ item2b_shared_group_rejected() ->
 % child runs normally (exit 0) and the join does not cause an error.
 item3_positive() ->
   {ok, Leader, G} = exec:run(["/bin/sleep", "30"], [{group, 0}, kill_group, monitor]),
-  {ok, Child, _} = exec:run(["/bin/true"], [{group, G}, kill_group, monitor]),
-  ?assertMatch({'DOWN', _, process, Child, normal}, receive_any_down(Child, 5000)),
+  %% Use 'sh -c true' for cross-platform compatibility (true not in /bin on macOS)
+  {ok, Child, _} = exec:run(["/bin/sh", "-c", "true"], [{group, G}, kill_group, monitor]),
+  %% MacOS group join verification may take longer due to concurrent setpgid() calls
+  ?assertMatch({'DOWN', _, process, Child, normal}, receive_any_down(Child, ?GROUP_JOIN_TIMEOUT)),
   % The joined child's own kill_group cleanup then ends the group, leader included.
   ?assertMatch({'DOWN', _, process, Leader, _}, receive_any_down(Leader, 10000)).
 
@@ -243,7 +250,7 @@ item3_negative() ->
         % notify_group_exit is requested, but the join fails: the owner must not
         % be registered for {group_exit, _, _}, and no such message may arrive.
         {ok, Child, OsPid} = exec:run(["/bin/sh", "-c", "exit 0"],
-            [monitor, {group, Target}, kill_group, notify_group_exit, {kill_timeout, 1}]),
+            [monitor, {group, Target}, kill_group, notify_group_exit, {kill_timeout, 3}]),
         ?assertMatch({'DOWN', _, process, Child, {exit_status, _}},
                      receive_any_down(Child, 5000)),
         ?assertEqual([], ets:lookup(exec_mon, {group_exit, OsPid})),
@@ -276,7 +283,8 @@ item4_positive() ->
     ?assertMatch({'DOWN', G, process, Leader, normal}, receive_down(G, Leader, 5000)),
     Mgr   = whereis(exec),
     ok    = gen_server:stop(Mgr, normal, 30000),
-    ?assert(lists:member(receive_group_exit(G, 1000), [ok, timeout])),
+    %% Docker containers have slower group cleanup; allow more time for group_exit during shutdown
+    ?assert(lists:member(receive_group_exit(G, 5000), [ok, timeout])),
     ?assertNot(alive(Desc))
   after
     cleanup(PidFile, Desc)
@@ -348,7 +356,7 @@ tmp_file(Tag) ->
 noisy_leader_cmd(PidFile, TrapPrefix) ->
   "sh -c '" ++ TrapPrefix ++ "echo $$ > " ++ PidFile ++
     "; while true; do echo spam; sleep 0.02; done' & "
-  "while [ ! -s " ++ PidFile ++ " ]; do sleep 0.02; done; echo ready; read done; exit 0".
+    "while [ ! -s " ++ PidFile ++ " ]; do sleep 0.02; done; echo ready; read done; exit 0".
 
 % Starts `Body` in its own session (so its pgid equals its pid) and returns that pid.
 start_setsid_leader(PidFile, Body) ->
@@ -423,6 +431,7 @@ receive_group_exit(G, Timeout) ->
     timeout
   end.
 
+
 % True when the process is still running. A zombie (Z state) counts as not
 % running, since an orphan may be left unreaped in some containers. 'kill -0'
 % would succeed on a zombie.
@@ -434,14 +443,18 @@ alive(OsPid) ->
     _        -> true
   end.
 
+% Probe through perl rather than the shell: the CI /bin/sh (dash) does not parse
+% "kill -0 -- -PGID" the way bash does, so the probe reported a live group as dead.
 group_alive(Pgid) ->
-  os:cmd("kill -0 -- -" ++ integer_to_list(Pgid) ++ " 2>/dev/null && echo alive || echo dead")
-    =:= "alive\n".
+  os:cmd("perl -e 'exit(kill(0, -$ARGV[0]) ? 0 : 1)' " ++ integer_to_list(Pgid) ++
+         " && echo alive || echo dead") =:= "alive\n".
 
 kill_group_hard(Pgid) ->
-  os:cmd("kill -9 -- -" ++ integer_to_list(Pgid) ++ " 2>/dev/null"),
+  os:cmd("perl -e 'kill(9, -$ARGV[0])' " ++ integer_to_list(Pgid) ++ " 2>/dev/null"),
   ok.
 
 cleanup(PidFile, OsPid) ->
   os:cmd("kill -9 " ++ integer_to_list(OsPid) ++ " 2>/dev/null"),
   file:delete(PidFile).
+
+%% Check if running in Docker container

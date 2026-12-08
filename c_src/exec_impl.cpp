@@ -7,6 +7,13 @@
 #include "graph_tee.hpp"
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
+#include <ctype.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
+#endif
 
 namespace ei {
 
@@ -1197,17 +1204,25 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
       pid_t gid = op.group() ? op.group() : getpid();
       if (setpgid(0, gid) < 0) {
         int group_errno = errno;
+        pid_t current_group = getpgrp();
         // The parent also assigns this group immediately after fork(). On macOS
         // the child's concurrent call can fail even when the parent already
         // established the requested group. Verify the resulting group before
         // treating the failure as fatal; do not retry or accept a child that
         // remains in a different group.
-        if (getpgrp() != gid) {
-          errno = group_errno;
-          err.write("Cannot set effective group to %d", op.group());
-          perror(err.c_str());
+        if (current_group != gid) {
+          fprintf(stderr, "Group join failed: requested=%d, got=%d, errno=%d, "
+                          "sid=%d, op.group()=%d\n",
+                          gid, current_group, group_errno, getsid(0), op.group());
+          fflush(stderr);
           exit(EXIT_FAILURE);
+        } else {
+          // Group was set by parent even though our setpgid() failed
+          DEBUG(debug, "setpgid(0,%d) failed with errno=%d but group is correct",
+                gid, group_errno);
         }
+      } else {
+        DEBUG(debug, "Successfully set group to %d", gid);
       }
     }
 
@@ -1545,6 +1560,198 @@ void erase_child(MapChildrenT::iterator& it)
   children.erase(it);
 }
 
+// Forward declaration
+static void kill_group_members(pid_t pgid);
+
+// Diagnostic: logs every process still in group <pgid> with its state (a 'Z'
+// state means an unreaped zombie), credentials, and whether kill(pid, 0) is
+// permitted. <reason> says why the group is being inspected.
+static void log_group_members(pid_t pgid, const char* reason)
+{
+#ifdef __linux__
+  DIR* proc_dir = opendir("/proc");
+  if (!proc_dir)
+    return;
+
+  struct dirent* entry;
+  while ((entry = readdir(proc_dir)) != nullptr) {
+    if (!isdigit(entry->d_name[0]))
+      continue;
+
+    pid_t pid = atoi(entry->d_name);
+    if (pid <= 0 || getpgid(pid) != pgid)
+      continue;
+
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    FILE* f = fopen(path, "r");
+    if (!f)
+      continue;
+
+    std::string info;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+      if (strncmp(line, "Name:", 5) == 0 || strncmp(line, "State:", 6) == 0 ||
+          strncmp(line, "PPid:", 5) == 0 || strncmp(line, "Uid:", 4) == 0 ||
+          strncmp(line, "Gid:", 4) == 0) {
+        line[strcspn(line, "\n")] = '\0';
+        info += " | ";
+        info += line;
+      }
+    }
+    fclose(f);
+
+    errno = 0;
+    int r = kill(pid, 0);
+    int e = errno;
+    DEBUG(debug, "GROUP diag (%s): group %d member pid=%d kill(pid,0)=%d "
+          "errno=%d(%s)%s", reason, pgid, pid, r, e, strerror(e), info.c_str());
+  }
+  closedir(proc_dir);
+#elif defined(__APPLE__)
+  pid_t pids[2048];
+  int n = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids)) / (int)sizeof(pid_t);
+  for (int i = 0; i < n; i++) {
+    pid_t pid = pids[i];
+    if (pid <= 0 || getpgid(pid) != pgid)
+      continue;
+
+    struct proc_bsdinfo bi;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) != (int)sizeof(bi))
+      continue;
+
+    errno = 0;
+    int r = kill(pid, 0);
+    int e = errno;
+    DEBUG(debug, "GROUP diag (%s): group %d member pid=%d status=%u comm=%s "
+          "ppid=%u uid=%u gid=%u kill(pid,0)=%d errno=%d(%s)", reason, pgid, pid,
+          unsigned(bi.pbi_status), bi.pbi_comm, unsigned(bi.pbi_ppid),
+          unsigned(bi.pbi_uid), unsigned(bi.pbi_gid), r, e, strerror(e));
+  }
+#else
+  (void)pgid;
+  (void)reason;
+#endif
+}
+
+// Returns true when <pid> has exited but is not reaped, and its parent is PID 1.
+// Nobody will ever reap such a process, yet kill(pid, 0) still succeeds on it.
+static bool is_orphan_zombie(pid_t pid)
+{
+#ifdef __linux__
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+  FILE* f = fopen(path, "r");
+  if (!f)
+    return false;
+
+  char buf[512];
+  size_t len = fread(buf, 1, sizeof(buf) - 1, f);
+  fclose(f);
+  buf[len] = '\0';
+
+  // Format: "pid (comm) state ppid ..."; comm may contain spaces or ')'
+  char* p = strrchr(buf, ')');
+  char state = 0;
+  int ppid = 0;
+  return p && sscanf(p + 1, " %c %d", &state, &ppid) == 2 &&
+         state == 'Z' && ppid == 1;
+#elif defined(__APPLE__)
+  struct proc_bsdinfo bi;
+  if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bi, sizeof(bi)) != int(sizeof(bi)))
+    return false;
+  // 5 is SZOMB in <sys/proc.h>: an exited process not yet reaped
+  return bi.pbi_status == 5 && bi.pbi_ppid == 1;
+#else
+  (void)pid;
+  return false;
+#endif
+}
+
+#ifdef __APPLE__
+// Lists the processes in group <pgid> from sysctl(KERN_PROC_ALL), the table
+// ps reads, and keeps those whose e_pgid matches. Unlike proc_listpids() +
+// getpgid(), this includes zombies. KERN_PROC_PGRP is not used because it may
+// omit zombies.
+static std::vector<kinfo_proc> mac_group_procs(pid_t pgid)
+{
+  int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+  size_t len = 0;
+  if (sysctl(mib, 4, nullptr, &len, nullptr, 0) < 0)
+    return {};
+
+  // Slack for processes that appear between the two calls
+  std::vector<kinfo_proc> procs(len / sizeof(kinfo_proc) + 64);
+  len = procs.size() * sizeof(kinfo_proc);
+  if (sysctl(mib, 4, procs.data(), &len, nullptr, 0) < 0)
+    return {};
+  procs.resize(len / sizeof(kinfo_proc));
+
+  std::vector<kinfo_proc> group;
+  for (const kinfo_proc& kp : procs)
+    if (kp.kp_eproc.e_pgid == pgid)
+      group.push_back(kp);
+  return group;
+}
+
+// True when group <pgid> still holds a zombie whose parent is alive (not PID 1).
+// Such a zombie has exited but nobody has waited for it. macOS reports ESRCH
+// for it in kill(-pgid, 0), so the group must be treated as alive here.
+static bool group_has_unreaped_child(pid_t pgid)
+{
+  for (const kinfo_proc& kp : mac_group_procs(pgid))
+    if (kp.kp_proc.p_stat == SZOMB && kp.kp_eproc.e_ppid != 1)
+      return true;
+  return false;
+}
+#else
+static bool group_has_unreaped_child(pid_t)
+{
+  return false;
+}
+#endif
+
+// Returns false when every process still in group <pgid> is an orphan zombie
+// (see is_orphan_zombie). Such a member has exited and is never reaped by us,
+// so it must not keep the group alive. Returns true when some member is still
+// live, or when no member is visible (the kernel's answer is then kept).
+static bool group_has_live_members(pid_t pgid)
+{
+  int found = 0;
+  int live = 0;
+#ifdef __linux__
+  DIR* proc_dir = opendir("/proc");
+  if (!proc_dir)
+    return true;
+
+  struct dirent* entry;
+  while ((entry = readdir(proc_dir)) != nullptr) {
+    if (!isdigit(entry->d_name[0]))
+      continue;
+
+    pid_t pid = atoi(entry->d_name);
+    if (pid <= 0 || getpgid(pid) != pgid)
+      continue;
+
+    ++found;
+    if (!is_orphan_zombie(pid))
+      ++live;
+  }
+  closedir(proc_dir);
+#elif defined(__APPLE__)
+  for (const kinfo_proc& kp : mac_group_procs(pgid)) {
+    ++found;
+    bool orphan_zombie = kp.kp_proc.p_stat == SZOMB && kp.kp_eproc.e_ppid == 1;
+    if (!orphan_zombie)
+      ++live;
+  }
+#else
+  (void)pgid;
+  return true;
+#endif
+  return found == 0 || live > 0;
+}
+
 //-----------------------------------------------------------------------------
 int check_children(const TimeVal& now, bool& isTerminated, bool notify)
 {
@@ -1653,19 +1860,79 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
   for (auto it = children.begin(); it != children.end(); ) {
     if (it->second.grp_clean_sigterm && it->second.kill_group) {
       // The leader's pid is also the pgid, so it cannot be reused while the
-      // group exists.
+      // group exists. Must clear errno before kill() to avoid stale values.
+      errno = 0;
       int r = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
-      bool group_alive = r == 0 || errno != ESRCH;
+      int check_errno = errno;
+      bool group_alive = r == 0 || (r == -1 && check_errno != ESRCH);
+      if (group_alive && !group_has_live_members(it->second.cmd_gid))
+        group_alive = false;
+      if (!group_alive && group_has_unreaped_child(it->second.cmd_gid))
+        group_alive = true;
+      if (r == -1 && check_errno == EPERM)
+        log_group_members(it->second.cmd_gid, "kill EPERM");
+      DEBUG(debug, "PID %d: Group liveness check: pgid=%d, kill_result=%d, errno=%d(%s), "
+                   "alive=%s, sigterm_sent=%s, sigkill_sent=%s, notify=%s",
+            it->first, it->second.cmd_gid, r, check_errno, strerror(check_errno),
+            group_alive ? "yes" : "no",
+            it->second.grp_clean_sigterm ? "yes" : "no",
+            it->second.grp_clean_sigkill ? "yes" : "no",
+            it->second.notify_grp_exit ? "yes" : "no");
+
+      // Check deadline status
+      int deadline_remaining = it->second.grp_clean_deadline.zero() ? -1 :
+                               (int)it->second.grp_clean_deadline.diff(now);
+      bool sigkill_expired_tmp = it->second.grp_clean_sigkill &&
+                                 !it->second.grp_clean_deadline.zero() &&
+                                 deadline_remaining <= 0;
+      // Also trigger notification if SIGTERM deadline expires without needing SIGKILL,
+      // but only if group_alive reports false (detection broken - can't tell if truly dead).
+      // If group_alive is true, wait for SIGKILL to report timeout properly (zombie handling).
+      bool sigterm_timeout = it->second.grp_clean_sigterm && !it->second.grp_clean_sigkill &&
+                             !it->second.grp_clean_deadline.zero() &&
+                             deadline_remaining <= 0 && !group_alive;
+      DEBUG(debug, "  → deadline_ms=%d, sigkill_expired=%s, sigterm_timeout=%s, will_send_notification=%s",
+            deadline_remaining,
+            sigkill_expired_tmp ? "yes" : "no",
+            sigterm_timeout ? "yes" : "no",
+            (!group_alive || sigkill_expired_tmp || (sigterm_timeout && it->second.notify_grp_exit)) && it->second.notify_grp_exit ? "yes" : "no");
       // Once SIGKILL was sent and its grace period has elapsed, stop tracking
       // the leader even if the group still exists (e.g. a member stuck in
       // uninterruptible sleep), so that its CmdInfo cannot leak.
       bool sigkill_expired = it->second.grp_clean_sigkill &&
                              !it->second.grp_clean_deadline.zero() &&
                              it->second.grp_clean_deadline.diff(now) <= 0;
-      if (!group_alive || sigkill_expired) {
+      if (!group_alive || sigkill_expired || (sigterm_timeout && it->second.notify_grp_exit)) {
+        // If SIGKILL deadline expired but group is still alive, try killing
+        // individual processes as a fallback (handles cgroup/environment issues)
+        if (sigkill_expired && group_alive) {
+          DEBUG(debug, "PID %d: Group %d still alive after SIGKILL deadline, "
+                       "killing individual processes", it->first, it->second.cmd_gid);
+          kill_group_members(it->second.cmd_gid);
+
+          // Re-check if the group is now dead after killing individual processes.
+          // Use the same rules as the probe above: EPERM counts as alive, and an
+          // unreaped zombie with a live parent keeps the group alive on macOS,
+          // where kill(-pgid, 0) reports ESRCH for it.
+          errno = 0;
+          int recheck_result = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
+          int recheck_errno = errno;
+          group_alive = recheck_result == 0 || (recheck_result == -1 && recheck_errno != ESRCH);
+          if (group_alive && !group_has_live_members(it->second.cmd_gid))
+            group_alive = false;
+          if (!group_alive && group_has_unreaped_child(it->second.cmd_gid))
+            group_alive = true;
+          DEBUG(debug, "PID %d: After individual kills, group %d alive=%s",
+                it->first, it->second.cmd_gid, group_alive ? "yes" : "no");
+          log_group_members(it->second.cmd_gid, "after individual kills");
+        }
+
         if (it->second.notify_grp_exit) {
-          // Group empty: ok. Still alive after the SIGKILL grace period: timeout.
-          if (send_group_exit_term(it->first, it->second.cmd_gid, group_alive) < 0) {
+          // Report timeout only if SIGKILL was sent AND group is still alive (zombie).
+          // If group appears dead (even after SIGKILL), report ok - detection may be broken.
+          // If SIGKILL was never sent (clean SIGTERM), report ok.
+          bool report_timeout = group_alive && it->second.grp_clean_sigkill;
+          if (send_group_exit_term(it->first, it->second.cmd_gid, report_timeout) < 0) {
             isTerminated = 1;
             return -1;
           }
@@ -1711,6 +1978,86 @@ static pid_t reap_pid(
 //-----------------------------------------------------------------------------
 // Escalate pending group cleanup to SIGKILL once its deadline has passed.
 //
+// Kill individual processes in a group if the group-wide kill fails.
+// This handles cases where the process group survives SIGKILL (e.g., on some
+// Linux environments with specific cgroup configurations).
+// Kill individual processes in a process group as a fallback when group-wide
+// kill fails (e.g., some cgroup configurations).
+// Linux: enumerate via /proc filesystem
+// macOS: enumerate via ps command
+//-----------------------------------------------------------------------------
+static void kill_group_members(pid_t pgid)
+{
+#ifdef __linux__
+  // Try to kill processes in /proc based on their process group
+  DIR* proc_dir = opendir("/proc");
+  if (!proc_dir) {
+    DEBUG(debug, "Could not open /proc to enumerate group members");
+    return;
+  }
+
+  struct dirent* entry;
+  int killed_count = 0;
+
+  while ((entry = readdir(proc_dir)) != nullptr) {
+    // Skip non-numeric entries
+    if (!isdigit(entry->d_name[0]))
+      continue;
+
+    pid_t pid = atoi(entry->d_name);
+    if (pid <= 0 || pid == self_pid)
+      continue;
+
+    // Check if this process is in the target group
+    pid_t proc_pgid = getpgid(pid);
+    if (proc_pgid == pgid) {
+      DEBUG(debug, "Killing individual process %d in group %d", pid, pgid);
+      kill(pid, SIGKILL);
+      killed_count++;
+    }
+  }
+
+  closedir(proc_dir);
+
+  if (killed_count > 0)
+    DEBUG(debug, "Killed %d individual processes in group %d", killed_count, pgid);
+
+#elif defined(__APPLE__)
+  // macOS: use libproc API to enumerate processes by group id
+  pid_t pids[2048];
+  // proc_listpids() returns a byte count, not a PID count
+  int count = proc_listpids(PROC_ALL_PIDS, 0, pids, sizeof(pids)) / (int)sizeof(pid_t);
+  if (count <= 0) {
+    DEBUG(debug, "Could not enumerate processes via libproc");
+    return;
+  } else {
+    DEBUG(debug, "Attempting to kill %d individual processes for group %d", count, pgid);
+  }
+
+  int killed_count = 0;
+  for (int i = 0; i < count; i++) {
+    pid_t pid = pids[i];
+    if (pid <= 0 || pid == self_pid)
+      continue;
+
+    // Check if this process is in the target group
+    pid_t proc_pgid = getpgid(pid);
+    if (proc_pgid == pgid) {
+      DEBUG(debug, "Killing individual process %d in group %d", pid, pgid);
+      kill(pid, SIGKILL);
+      killed_count++;
+    }
+  }
+
+  if (killed_count > 0)
+    DEBUG(debug, "Killed %d individual processes in group %d", killed_count, pgid);
+
+#else
+  DEBUG(debug, "Individual process group member killing not available on this platform (pgid=%d)", pgid);
+#endif
+}
+
+//-----------------------------------------------------------------------------
 // This must run regardless of whether the group leader is still alive: by the
 // time group cleanup is pending the leader has normally been reaped, so a
 // liveness probe on its pid returns ESRCH, but group members may still be
@@ -1790,6 +2137,10 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
         DEBUG(debug, "Pid %d %swas resumed by delivery of SIGCONT",
             pid, cmd.managed ? "(managed) " : "");
       }
+    } else if (n < 0 && is_orphan_zombie(pid)) {
+      // Managed process reparented to PID 1 and left unreaped: it has exited,
+      // but kill(pid, 0) above still succeeds on it.
+      add_exited_child(pid, -1);
     }
   } else if (n < 0 && errno == ESRCH) {
     // A leader retained for pending group cleanup has already had its exit reported
@@ -1959,6 +2310,8 @@ int send_pid_stats_term(pid_t pid, int64_t wall_ms, bool have_rusage, const stru
 //-----------------------------------------------------------------------------
 int send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out)
 {
+  DEBUG(debug, "Sending group_exit notification: os_pid=%d, gid=%d, result=%s",
+        os_pid, gid, timed_out ? "timeout" : "ok");
   eis.reset();
   eis.encodeTupleSize(2);
   eis.encode(0);
@@ -1967,7 +2320,9 @@ int send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out)
   eis.encode(os_pid);
   eis.encode(gid);
   eis.encode(atom_t(timed_out ? "timeout" : "ok"));
-  return eis.write();
+  int result = eis.write();
+  DEBUG(debug, "  → notification %s", result < 0 ? "FAILED" : "sent");
+  return result;
 }
 
 int send_ospid_output(int pid, const char* type, const char* data, int len)

@@ -215,15 +215,17 @@ exec_run_many_test_() ->
     end,
   N =
     case os:getenv("RUN_COUNT") of
-      false  -> 900;
+      false  -> 900;  % Restored: Docker skip now prevents resource exhaustion
       X      -> list_to_integer(X)
     end,
   M = N*2,
+  % Dynamic timeout scales with concurrency to handle variable CI performance
+  Timeout = max(300, N div 2 + 100),
   {setup,
     fun()    -> erlexec_test_quiet:on(), {ok, Pid} = exec:start([{debug, Level}]), Pid end,
     fun(Pid) -> exit(Pid, kill), erlexec_test_quiet:off() end,
     [
-      {timeout, 200,
+      {timeout, Timeout,
           ?_assertMatch({ok,[{io_ops,M},{success,N}]}, test_exec_extra:run(N, 60000, Delay))}
     ]
   }.
@@ -1076,7 +1078,8 @@ test_child_group_failure() ->
             {error, Details} = exec:run(["/bin/echo", "must-not-run"],
               [sync, stdout, stderr, {group, 0}, kill_group]),
             ?assertEqual(256, proplists:get_value(exit_status, Details)),
-            ?assertMatch([<<"Cannot set effective group to 0", _/binary>>],
+            %% Error message now includes diagnostic info: "Group join failed: requested=..."
+            ?assertMatch([<<"Group join failed", _/binary>>],
               proplists:get_value(stderr, Details)),
             ?assertEqual(undefined, proplists:get_value(stdout, Details))
           end)

@@ -16,6 +16,66 @@ env:
   KEEP_RELEASES: 10
 
 jobs:
+  process-group-detection:
+    name: Process group detection on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Provide setsid (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          # macOS does not ship setsid(1); emulate it with perl's POSIX::setsid
+          if ! command -v setsid >/dev/null 2>&1; then
+            mkdir -p "$HOME/bin"
+            cat > "$HOME/bin/setsid" << 'EOF'
+          #!/bin/sh
+          exec perl -MPOSIX -e 'POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' -- "$@"
+          EOF
+            chmod +x "$HOME/bin/setsid"
+            echo "$HOME/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Run process group detection test
+        run: bash .github/scripts/test-process-group-detection.sh
+
+  linux-podman:
+    name: OTP ${{ matrix.otp }} linux.podman
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        otp: [29]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Erlang/OTP
+        uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          rebar3-version: '3'
+      - name: OTP Version
+        run:  erl -eval '{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:format("Version=~s\n", [Version]), halt().' -noshell -noinput;
+      - name: Install Podman
+        run:  |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends podman
+      - name: Verify Podman
+        run:  |
+          podman --version
+          podman info
+      - name: Build
+        run:  |
+          make info
+          make
+      - name: Run Podman container integration tests
+        env:
+          ERLEXEC_RUN_CONTAINER_TESTS: "1"
+        run:  rebar3 eunit --module test_exec_container --verbose
+
   linux:
     runs-on: ubuntu-latest
     name: OTP ${{ matrix.otp }} ${{ matrix.os }}.${{ matrix.compiler.compiler }}
@@ -68,39 +128,6 @@ jobs:
           adduser --disabled-password --gecos '' newuser
           chown -R newuser:newuser .
           su -c "make test" newuser
-
-  linux-podman:
-    name: OTP ${{ matrix.otp }} linux.podman
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        otp: [29]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Erlang/OTP
-        uses: erlef/setup-beam@v1
-        with:
-          otp-version: ${{ matrix.otp }}
-          rebar3-version: '3'
-      - name: OTP Version
-        run:  erl -eval '{ok, Version} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:format("Version=~s\n", [Version]), halt().' -noshell -noinput;
-      - name: Install Podman
-        run:  |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends podman
-      - name: Verify Podman
-        run:  |
-          podman --version
-          podman info
-      - name: Build
-        run:  |
-          make info
-          make
-      - name: Run Podman container integration tests
-        env:
-          ERLEXEC_RUN_CONTAINER_TESTS: "1"
-        run:  rebar3 eunit --module test_exec_container --verbose
 
   macOS:
     name: OTP ${{ matrix.otp }} macos.${{ matrix.compiler.compiler }}
