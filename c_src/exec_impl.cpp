@@ -1663,7 +1663,14 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
       // The leader's pid is also the pgid, so it cannot be reused while the
       // group exists.
       int r = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
-      bool group_alive = r == 0 || errno != ESRCH;
+      int check_errno = errno;
+      bool group_alive = r == 0 || check_errno != ESRCH;
+      DEBUG(debug, "Group liveness check: pgid=%d, kill_result=%d, errno=%d(%s), "
+                   "alive=%s, sigterm_sent=%s, sigkill_sent=%s",
+            it->second.cmd_gid, r, check_errno, strerror(check_errno),
+            group_alive ? "yes" : "no",
+            it->second.grp_clean_sigterm ? "yes" : "no",
+            it->second.grp_clean_sigkill ? "yes" : "no");
       // Once SIGKILL was sent and its grace period has elapsed, stop tracking
       // the leader even if the group still exists (e.g. a member stuck in
       // uninterruptible sleep), so that its CmdInfo cannot leak.
