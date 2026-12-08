@@ -237,7 +237,8 @@ item2b_shared_group_rejected() ->
 item3_positive() ->
   {ok, Leader, G} = exec:run(["/bin/sleep", "30"], [{group, 0}, kill_group, monitor]),
   %% Use sync mode with stderr capture to diagnose group join failures
-  Result = exec:run(["/bin/true"], [{group, G}, kill_group, stdout, stderr, sync]),
+  %% Use 'sh -c true' for cross-platform compatibility (true not in /bin on macOS)
+  Result = exec:run(["/bin/sh", "-c", "true"], [{group, G}, kill_group, stdout, stderr, sync]),
   case Result of
     {ok, Output} ->
       %% Extract stderr if present to help debug macOS group join issues
