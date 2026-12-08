@@ -17,7 +17,8 @@ issue_218_test_() ->
   % issues in Docker that cause flaky test failures.
   case is_docker() of
     true ->
-      {skip, "Issue #218 tests require managed process notifications (unreliable in Docker)"};
+      ?debugFmt("Skipping test_exec_issue_218 (Docker): managed process notifications unreliable in containers", []),
+      [];
     false ->
       % The quiet filter covers the whole module. The application controller can log its
       % shutdown report after a fixture has ended, so a per-fixture filter is not enough.
