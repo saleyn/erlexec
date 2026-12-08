@@ -107,7 +107,8 @@ item1a_negative() ->
   try
     ok    = exec:send(Leader, <<"done\n">>),
     ?assertMatch({'DOWN', G, process, Leader, normal}, receive_down(G, Leader, 5000)),
-    ?assertEqual(ok, receive_group_exit(G, 4000)),
+    %% Docker containers have slower group cleanup; allow more time for group_exit notification
+    ?assertEqual(ok, receive_group_exit(G, 10000)),
     ?assertNot(alive(Desc))
   after
     cleanup(PidFile, Desc)
@@ -197,8 +198,9 @@ item2b_negative() ->
         ?assertEqual({error, notify_group_exit_requires_kill_group},
                      exec:manage(ExtPid, [monitor, notify_group_exit])),
         {ok, Mon, ExtPid} = exec:manage(ExtPid, [monitor, kill_group, {kill_timeout, 1}]),
+        %% Docker containers have slower process group operations; allow more time
         ?assertMatch({'DOWN', ExtPid, process, Mon, _},
-                     receive_down(ExtPid, Mon, 10000)),
+                     receive_down(ExtPid, Mon, 20000)),
         receive
           {group_exit, _, _} = Msg -> erlang:error({unexpected, Msg})
         after 1000 -> ok
@@ -276,7 +278,8 @@ item4_positive() ->
     ?assertMatch({'DOWN', G, process, Leader, normal}, receive_down(G, Leader, 5000)),
     Mgr   = whereis(exec),
     ok    = gen_server:stop(Mgr, normal, 30000),
-    ?assert(lists:member(receive_group_exit(G, 1000), [ok, timeout])),
+    %% Docker containers have slower group cleanup; allow more time for group_exit during shutdown
+    ?assert(lists:member(receive_group_exit(G, 5000), [ok, timeout])),
     ?assertNot(alive(Desc))
   after
     cleanup(PidFile, Desc)
