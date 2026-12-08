@@ -1,9 +1,5 @@
-%%%-------------------------------------------------------------------
-%%% Tests for exec_container
-%%%
-%%% @author Serge Aleynikov
-%%%-------------------------------------------------------------------
 -module(test_exec_container).
+-moduledoc "Tests for exec_container".
 
 -include_lib("eunit/include/eunit.hrl").
 

@@ -1,6 +1,3 @@
-%%%-------------------------------------------------------------------
-%%% @author Serge Aleynikov
-%%%-------------------------------------------------------------------
 -module(test_exec_extra).
 
 -behaviour(gen_server).
@@ -77,9 +74,7 @@ stats() ->
 
 %%--------------------------------------------------------------------
 %% @private
-%% @doc
-%% Initializes the server
-%%
+-doc "Initializes the server".
 %% @spec init(Args) -> {ok, State} |
 %%                     {ok, State, Timeout} |
 %%                     ignore |
@@ -97,9 +92,7 @@ init([Owner, Count, DelayMS]) ->
 
 %%--------------------------------------------------------------------
 %% @private
-%% @doc
-%% Handling call messages
-%%
+-doc "Handling call messages".
 %% @spec handle_call(Request, From, State) ->
 %%                                   {reply, Reply, State} |
 %%                                   {reply, Reply, State, Timeout} |
@@ -114,9 +107,7 @@ handle_call(Msg, _From, State) ->
 
 %%--------------------------------------------------------------------
 %% @private
-%% @doc
-%% Handling cast messages
-%%
+-doc "Handling cast messages".
 %% @spec handle_cast(Msg, State) -> {noreply, State} |
 %%                                  {noreply, State, Timeout} |
 %%                                  {stop, Reason, State}
@@ -127,9 +118,7 @@ handle_cast(Msg, State) ->
 
 %%--------------------------------------------------------------------
 %% @private
-%% @doc
-%% Handling all non call/cast messages
-%%
+-doc "Handling all non call/cast messages".
 %% @spec handle_info(Info, State) -> {noreply, State} |
 %%                                   {noreply, State, Timeout} |
 %%                                   {stop, Reason, State}

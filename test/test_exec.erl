@@ -1,9 +1,5 @@
-%%%---------------------------------------------------------------------
-%%% EUnit tests for the exec module (moved from src/exec.erl).
-%%%
-%%% @author Serge Aleynikov
-%%%---------------------------------------------------------------------
 -module(test_exec).
+-moduledoc "EUnit tests for the exec module (moved from src/exec.erl).".
 
 -include_lib("eunit/include/eunit.hrl").
 -include("exec.hrl").

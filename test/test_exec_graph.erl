@@ -1,19 +1,18 @@
-%%%-------------------------------------------------------------------
-%%% @doc Tests for exec:run_graph/2 (process graph execution).
-%%%
-%%% Migrated out of test_exec.erl to keep graph-specific coverage in its own
-%%% module. Includes:
-%%% - Core run_graph/2 behavior tests (pipelines, fanout, sinks, file
-%%%   destinations, validation errors).
-%%% - Regression test for the sibling-pipe-fanout SIGPIPE crash (fixed:
-%%%   see memory/sibling-pipe-sigpipe-bug-fixed.md).
-%%% - Doc-validation tests exercising examples from guides/graphs.md,
-%%%   so the guide can't silently drift from actual behavior.
-%%% @end
-%%%
-%%% @author Serge Aleynikov
-%%%-------------------------------------------------------------------
 -module(test_exec_graph).
+-moduledoc """
+Tests for exec:run_graph/2 (process graph execution).
+
+Migrated out of test_exec.erl to keep graph-specific coverage in its own module.
+Includes:
+- Core run_graph/2 behavior tests (pipelines, fanout, sinks, file
+destinations, validation errors).
+- Regression test for the sibling-pipe-fanout SIGPIPE crash (fixed:
+see memory/sibling-pipe-sigpipe-bug-fixed.md).
+- Doc-validation tests exercising examples from guides/graphs.md,
+so the guide can't silently drift from actual behavior.
+
+Author: Serge Aleynikov
+""".
 
 -include_lib("eunit/include/eunit.hrl").
 

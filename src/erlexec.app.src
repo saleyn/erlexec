@@ -1,6 +1,6 @@
 {application,erlexec, [
   {description,"OS Process Manager"},
-  {vsn,"2.6.4"},
+  {vsn,"2.6.5"},
   {id,"erlexec"},
   {modules,[]},
   {registered,[exec]},
