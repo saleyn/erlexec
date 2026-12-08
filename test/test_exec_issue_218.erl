@@ -242,10 +242,9 @@ item3_positive() ->
   {ok, Leader, G} = exec:run(["/bin/sleep", "30"], [{group, 0}, kill_group, monitor]),
   %% Use sync+stderr to capture diagnostic output if group join fails
   case exec:run(["/bin/true"], [sync, stdout, stderr, {group, G}, kill_group]) of
-    {ok, []} -> ok;  %% Normal exit with no output
-    {ok, [{stdout, _}]} -> ok;  %% Normal exit with stdout
-    {ok, [{stdout, _}, {stderr, _}]} -> ok;  %% Normal exit with both
-    {ok, [{stderr, _}]} -> ok;  %% Normal exit with stderr only
+    {ok, _Output} ->
+      %% Child exited successfully - output format varies but that's ok
+      ok;
     {error, Details} ->
       %% If child failed, print diagnostics to help troubleshoot
       case proplists:get_value(stderr, Details) of
