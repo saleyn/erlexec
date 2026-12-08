@@ -14,8 +14,9 @@
 issue_218_test_() ->
   % Skip in Docker containers: managed processes (setsid-based) don't deliver notifications
   % reliably in containerized environments. Tests pass in Podman and native environments.
-  case os:cmd("grep -q docker /proc/1/cgroup 2>/dev/null; echo $?") of
-    "0\n" ->
+  case filelib:is_file("/.dockerenv") orelse
+       (os:cmd("grep -qE 'docker|lxc' /proc/self/cgroup 2>/dev/null; echo $?") =:= "0\n") of
+    true ->
       {setup,
        fun() -> erlexec_test_quiet:on() end,
        fun(_) -> erlexec_test_quiet:off() end,

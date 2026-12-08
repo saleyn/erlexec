@@ -1197,17 +1197,27 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
       pid_t gid = op.group() ? op.group() : getpid();
       if (setpgid(0, gid) < 0) {
         int group_errno = errno;
+        pid_t current_group = getpgrp();
         // The parent also assigns this group immediately after fork(). On macOS
         // the child's concurrent call can fail even when the parent already
         // established the requested group. Verify the resulting group before
         // treating the failure as fatal; do not retry or accept a child that
         // remains in a different group.
-        if (getpgrp() != gid) {
+        if (current_group != gid) {
           errno = group_errno;
-          err.write("Cannot set effective group to %d", gid);
+          err.write("Group join failed: requested=%d, got=%d, errno=%d(%s), "
+                    "sid=%d, op.group()=%d",
+                    gid, current_group, group_errno, strerror(group_errno),
+                    getsid(0), op.group());
           perror(err.c_str());
           exit(EXIT_FAILURE);
+        } else {
+          // Group was set by parent even though our setpgid() failed
+          DEBUG(debug, "setpgid(0,%d) failed with errno=%d but group is correct",
+                gid, group_errno);
         }
+      } else {
+        DEBUG(debug, "Successfully set group to %d", gid);
       }
     }
 

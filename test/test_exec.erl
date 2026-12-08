@@ -1076,7 +1076,8 @@ test_child_group_failure() ->
             {error, Details} = exec:run(["/bin/echo", "must-not-run"],
               [sync, stdout, stderr, {group, 0}, kill_group]),
             ?assertEqual(256, proplists:get_value(exit_status, Details)),
-            ?assertMatch([<<"Cannot set effective group to ", _/binary>>],
+            %% Error message now includes diagnostic info: "Group join failed: requested=..."
+            ?assertMatch([<<"Group join failed", _/binary>>],
               proplists:get_value(stderr, Details)),
             ?assertEqual(undefined, proplists:get_value(stdout, Details))
           end)
