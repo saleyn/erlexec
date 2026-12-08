@@ -463,8 +463,14 @@ cleanup(PidFile, OsPid) ->
 %% Check if running in Docker container
 is_docker() ->
   try
-    filelib:is_file("/.dockerenv") orelse
-    (os:cmd("grep -qE 'docker|lxc' /proc/self/cgroup 2>/dev/null; echo $?") =:= "0\n")
+    case filelib:is_file("/.dockerenv") of
+      true -> true;
+      false ->
+        case os:cmd("grep -qE 'docker|lxc' /proc/self/cgroup 2>/dev/null; echo $?") of
+          "0\n" -> true;
+          _ -> false
+        end
+    end
   catch
     _:_ -> false
   end.
