@@ -1204,12 +1204,10 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
         // treating the failure as fatal; do not retry or accept a child that
         // remains in a different group.
         if (current_group != gid) {
-          errno = group_errno;
-          err.write("Group join failed: requested=%d, got=%d, errno=%d(%s), "
-                    "sid=%d, op.group()=%d",
-                    gid, current_group, group_errno, strerror(group_errno),
-                    getsid(0), op.group());
-          perror(err.c_str());
+          fprintf(stderr, "Group join failed: requested=%d, got=%d, errno=%d, "
+                          "sid=%d, op.group()=%d\n",
+                          gid, current_group, group_errno, getsid(0), op.group());
+          fflush(stderr);
           exit(EXIT_FAILURE);
         } else {
           // Group was set by parent even though our setpgid() failed
