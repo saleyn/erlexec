@@ -14,14 +14,12 @@
 issue_218_test_() ->
   % Skip in Docker containers: managed processes (setsid-based) don't deliver notifications
   % reliably in containerized environments. Tests pass in Podman and native environments.
-  case filelib:is_file("/.dockerenv") orelse
-       (os:cmd("grep -qE 'docker|lxc' /proc/self/cgroup 2>/dev/null; echo $?") =:= "0\n") of
+  IsDocker = filelib:is_file("/.dockerenv") orelse
+             (os:cmd("grep -qE 'docker|lxc' /proc/self/cgroup 2>/dev/null; echo $?") =:= "0\n"),
+  case IsDocker of
     true ->
-      {setup,
-       fun() -> erlexec_test_quiet:on() end,
-       fun(_) -> erlexec_test_quiet:off() end,
-       {skip, "Issue #218 tests require managed process notifications (not reliable in Docker)"}}
-  ; _ ->
+      {skip, "Issue #218 tests require managed process notifications (not reliable in Docker)"}
+  ; false ->
       % The quiet filter covers the whole module. The application controller can log its
       % shutdown report after a fixture has ended, so a per-fixture filter is not enough.
       {setup, fun erlexec_test_quiet:on/0, fun(_) -> erlexec_test_quiet:off() end,
