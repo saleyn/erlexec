@@ -14,9 +14,7 @@
 issue_218_test_() ->
   % Skip in Docker containers: managed processes (setsid-based) don't deliver notifications
   % reliably in containerized environments. Tests pass in Podman and native environments.
-  IsDocker = filelib:is_file("/.dockerenv") orelse
-             (os:cmd("grep -qE 'docker|lxc' /proc/self/cgroup 2>/dev/null; echo $?") =:= "0\n"),
-  case IsDocker of
+  case is_docker() of
     true ->
       {skip, "Issue #218 tests require managed process notifications (not reliable in Docker)"}
   ; false ->
@@ -461,3 +459,12 @@ kill_group_hard(Pgid) ->
 cleanup(PidFile, OsPid) ->
   os:cmd("kill -9 " ++ integer_to_list(OsPid) ++ " 2>/dev/null"),
   file:delete(PidFile).
+
+%% Check if running in Docker container
+is_docker() ->
+  try
+    filelib:is_file("/.dockerenv") orelse
+    (os:cmd("grep -qE 'docker|lxc' /proc/self/cgroup 2>/dev/null; echo $?") =:= "0\n")
+  catch
+    _:_ -> false
+  end.
