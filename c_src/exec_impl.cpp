@@ -1208,14 +1208,6 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
                           "sid=%d, op.group()=%d\n",
                           gid, current_group, group_errno, getsid(0), op.group());
           fflush(stderr);
-          // Also write to /tmp for visibility when stderr isn't captured (e.g., with monitor)
-          FILE* f = fopen("/tmp/erlexec_group_join_failed.txt", "a");
-          if (f) {
-            fprintf(f, "PID %d: Group join failed: requested=%d, got=%d, errno=%d, sid=%d, op.group()=%d\n",
-                    getpid(), gid, current_group, group_errno, getsid(0), op.group());
-            fflush(f);
-            fclose(f);
-          }
           exit(EXIT_FAILURE);
         } else {
           // Group was set by parent even though our setpgid() failed

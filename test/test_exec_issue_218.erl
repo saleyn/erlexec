@@ -242,13 +242,7 @@ item3_positive() ->
   {ok, Leader, G} = exec:run(["/bin/sleep", "30"], [{group, 0}, kill_group, monitor]),
   {ok, Child, _} = exec:run(["/bin/true"], [{group, G}, kill_group, monitor]),
   %% MacOS group join verification may take longer due to concurrent setpgid() calls
-  case receive_any_down(Child, ?GROUP_JOIN_TIMEOUT) of
-    {'DOWN', _, process, Child, normal} -> ok;
-    Other ->
-      %% If child didn't exit normally, log diagnostics to help troubleshoot
-      log_group_join_diagnostics(),
-      ?assertMatch({'DOWN', _, process, Child, normal}, Other)
-  end,
+  ?assertMatch({'DOWN', _, process, Child, normal}, receive_any_down(Child, ?GROUP_JOIN_TIMEOUT)),
   % The joined child's own kill_group cleanup then ends the group, leader included.
   ?assertMatch({'DOWN', _, process, Leader, _}, receive_any_down(Leader, 10000)).
 
@@ -446,16 +440,6 @@ receive_group_exit(G, Timeout) ->
     timeout
   end.
 
-% Log group join diagnostics from /tmp if the file exists. This helps
-% troubleshoot CI failures on macOS and other platforms.
-log_group_join_diagnostics() ->
-  DiagFile = "/tmp/erlexec_group_join_failed.txt",
-  case file:read_file(DiagFile) of
-    {ok, Content} ->
-      io:format(user, "=== Group Join Diagnostics ===~n~s~n", [Content]);
-    {error, _} ->
-      ok
-  end.
 
 % True when the process is still running. A zombie (Z state) counts as not
 % running, since an orphan may be left unreaped in some containers. 'kill -0'
