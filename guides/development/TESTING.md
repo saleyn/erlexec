@@ -82,24 +82,28 @@ This is correct behavior, not a bug. The tests run successfully on:
 
 ### Concurrency Tuning
 
-**Default Setting**: 200 concurrent processes (reduced from 900)
+**Default Setting**: 900 concurrent processes
 
 The stress test uses dynamic timeout calculation based on concurrency:
 - Timeout = `max(300, N div 2 + 100)` where N = process count
-- For 200 processes: ~300 second timeout, completes in 2-2.4 seconds
-- For 900 processes: ~550 second timeout
+- For 900 processes: ~550 second timeout, completes in ~10 seconds
+- For 200 processes: ~300 second timeout, completes in ~2 seconds
+
+**Why 900 is safe**: Prior investigation showed that 900 processes worked fine on Dec 6, 2026. The earlier CI cancellations were NOT due to process count, but due to test_exec_issue_218 running on Docker (where it fails and leaves lingering process groups). With proper Docker skip in place, 900 processes is safe.
 
 **Override for Local Testing**:
 ```bash
-# Default (200 processes, ~2 seconds)
+# Default (900 processes, ~10 seconds)
 rebar3 eunit -m test_exec
 
-# More stress (900 processes)
-RUN_COUNT=900 rebar3 eunit -m test_exec
+# Less stress (200 processes, ~2 seconds for faster feedback)
+RUN_COUNT=200 rebar3 eunit -m test_exec
 
-# Less stress (10 processes, faster feedback)
+# Minimal stress (10 processes, fastest)
 RUN_COUNT=10 rebar3 eunit -m test_exec
 ```
+
+**Investigation History**: The stress test was temporarily reduced to 200 as a symptom fix when CI was cancelling tests. Root cause analysis revealed the actual problem was lingering process groups from test_exec_issue_218 running in Docker containers, not the concurrency level itself.
 
 ## Investigation Tools
 
