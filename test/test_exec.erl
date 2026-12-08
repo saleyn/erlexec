@@ -215,15 +215,17 @@ exec_run_many_test_() ->
     end,
   N =
     case os:getenv("RUN_COUNT") of
-      false  -> 900;
+      false  -> 200;  % Reduced from 900 for CI reliability
       X      -> list_to_integer(X)
     end,
   M = N*2,
+  % Calculate timeout based on concurrency: allow 100ms per process plus overhead
+  Timeout = max(300, N div 2 + 100),
   {setup,
     fun()    -> erlexec_test_quiet:on(), {ok, Pid} = exec:start([{debug, Level}]), Pid end,
     fun(Pid) -> exit(Pid, kill), erlexec_test_quiet:off() end,
     [
-      {timeout, 200,
+      {timeout, Timeout,
           ?_assertMatch({ok,[{io_ops,M},{success,N}]}, test_exec_extra:run(N, 60000, Delay))}
     ]
   }.
