@@ -240,20 +240,9 @@ item2b_shared_group_rejected() ->
 % child runs normally (exit 0) and the join does not cause an error.
 item3_positive() ->
   {ok, Leader, G} = exec:run(["/bin/sleep", "30"], [{group, 0}, kill_group, monitor]),
-  %% Use sync+stderr to capture diagnostic output if group join fails
-  case exec:run(["/bin/true"], [sync, stdout, stderr, {group, G}, kill_group]) of
-    {ok, _Output} ->
-      %% Child exited successfully - output format varies but that's ok
-      ok;
-    {error, Details} ->
-      %% If child failed, print diagnostics to help troubleshoot
-      case proplists:get_value(stderr, Details) of
-        undefined -> ok;
-        Stderr ->
-          io:format(user, "=== Group join diagnostics ===~n~s~n", [Stderr])
-      end,
-      erlang:error({group_join_test_failed, Details})
-  end,
+  {ok, Child, _} = exec:run(["/bin/true"], [{group, G}, kill_group, monitor]),
+  %% MacOS group join verification may take longer due to concurrent setpgid() calls
+  ?assertMatch({'DOWN', _, process, Child, normal}, receive_any_down(Child, ?GROUP_JOIN_TIMEOUT)),
   % The joined child's own kill_group cleanup then ends the group, leader included.
   ?assertMatch({'DOWN', _, process, Leader, _}, receive_any_down(Leader, 10000)).
 
