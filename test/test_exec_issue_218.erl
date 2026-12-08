@@ -236,7 +236,8 @@ item2b_shared_group_rejected() ->
 % child runs normally (exit 0) and the join does not cause an error.
 item3_positive() ->
   {ok, Leader, G} = exec:run(["/bin/sleep", "30"], [{group, 0}, kill_group, monitor]),
-  {ok, Child, _} = exec:run(["/bin/true"], [{group, G}, kill_group, monitor]),
+  %% Include stderr to capture diagnostics if group join fails (helps with macOS debugging)
+  {ok, Child, _} = exec:run(["/bin/true"], [{group, G}, kill_group, monitor, stderr]),
   %% MacOS group join verification may take longer due to concurrent setpgid() calls
   ?assertMatch({'DOWN', _, process, Child, normal}, receive_any_down(Child, ?GROUP_JOIN_TIMEOUT)),
   % The joined child's own kill_group cleanup then ends the group, leader included.
