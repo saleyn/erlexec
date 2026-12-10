@@ -1039,15 +1039,19 @@ int finalize()
     for(auto it=children.begin(), end=children.end(); it != end; ++it)
       stop_child(it->second, 0, now, false);
 
-    // Check if we need to kill the custom kill commands, but give then enough
+    // Check if we need to kill the custom kill commands, but give them enough
     // time to execute the kill action.
-    for(auto it=transient_pids.begin(), end=transient_pids.end(); it != end; ++it) {
+    for(auto it=transient_pids.begin(); it != transient_pids.end(); ) {
       auto& pid_deadline = it->second.second;
-      if ((now - pid_deadline).millisec() < 100)
+      if ((now - pid_deadline).millisec() < 100) {
+        ++it;
         continue;
-      if (child_exists(it->first))
+      }
+      // Kill helpers are tracked in transient_pids, not in children, so probe
+      // the helper pid itself.
+      if (erl_exec_kill(it->first, 0, SRCLOC) == 0)
         erl_exec_kill(it->first, SIGKILL, SRCLOC);
-      transient_pids.erase(it);
+      it = transient_pids.erase(it);
     }
 
     if (children.empty())

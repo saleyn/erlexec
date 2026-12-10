@@ -1469,10 +1469,9 @@ int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
       // Failed to send SIGTERM & SIGKILL to the process - give up
       ci.deadline.clear();
       ci.sigkill = true;
+      // Keep ci tracked. Erasing it here would free the entry that the caller
+      // still references. check_child() reaps the pid and reports its exit.
       DEBUG(debug, "Failed to kill %s %d - leaving a zombie", spid, abs(pid));
-      auto it = children.find(ci.cmd_pid);
-      if (it != children.end())
-        erase_child(it);
     }
     ci.sigterm = true;
     return n;
