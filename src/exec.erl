@@ -1394,10 +1394,14 @@ wait_for_ospid_exit(OsPid, Pid, OutAcc, ErrAcc) ->
       wait_for_ospid_exit(OsPid, Pid, OutAcc, [Data | ErrAcc]);
     {'DOWN', OsPid, process, Pid, normal} ->
       {ok, sync_res(OutAcc, ErrAcc)};
+    {'DOWN', OsPid, process, Pid, {normal, Stats}} when is_map(Stats) ->
+      {ok, [{stats, Stats} | sync_res(OutAcc, ErrAcc)]};
     {'DOWN', OsPid, process, Pid, noproc} ->
       {ok, sync_res(OutAcc, ErrAcc)};
     {'DOWN', OsPid, process, Pid, {exit_status,_}=R} ->
       {error, [R | sync_res(OutAcc, ErrAcc)]};
+    {'DOWN', OsPid, process, Pid, {Reason, Stats}} when is_map(Stats) ->
+      {error, [Reason, {stats, Stats} | sync_res(OutAcc, ErrAcc)]};
     {'DOWN', OsPid, process, Pid, Reason} ->
       {error, [Reason | sync_res(OutAcc, ErrAcc)]}
   after 30000 ->
