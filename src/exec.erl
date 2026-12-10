@@ -808,10 +808,24 @@ stop_and_wait(OsPid, Timeout) when is_integer(OsPid) ->
   end;
 
 stop_and_wait(Pid, Timeout) when is_pid(Pid) ->
-  gen_server:call(?MODULE, {port, {stop, Pid}}, Timeout),
-  receive
-    {'DOWN', _Ref, process, Pid, ExitStatus} -> ExitStatus
-    after Timeout                            -> {error, timeout}
+  % Monitor before stopping, so the 'DOWN' arrives for any caller, whether or
+  % not the process was started with the monitor option.
+  Ref = erlang:monitor(process, Pid),
+  case gen_server:call(?MODULE, {port, {stop, Pid}}, Timeout) of
+    ok ->
+      Result =
+        receive
+          {'DOWN', Ref, process, Pid, ExitStatus} -> ExitStatus;
+          % The emulated 'DOWN' sent to callers that passed the monitor option
+          {'DOWN', _OsPid, process, Pid, ExitStatus} -> ExitStatus
+        after Timeout -> {error, timeout}
+        end,
+      % Drop the monitor, and any 'DOWN' it has already queued.
+      erlang:demonitor(Ref, [flush]),
+      Result;
+    {error, _} = Error ->
+      erlang:demonitor(Ref, [flush]),
+      Error
   end;
 
 stop_and_wait(Port, Timeout) when is_port(Port) ->
