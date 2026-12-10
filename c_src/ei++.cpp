@@ -95,7 +95,7 @@ TimeVal::TimeVal(TimeType tp, int _s, int _us)
 {
   switch (tp) {
     case NOW:
-      gettimeofday(&m_tv, NULL);
+      monotonic_now(m_tv);
       break;
     case RELATIVE:
       new (this) TimeVal();

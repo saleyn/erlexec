@@ -60,6 +60,7 @@
 #include <algorithm>
 #include <iostream>
 #include <sys/time.h>
+#include <time.h>
 #ifndef _WIN32
 #include <sys/resource.h>
 #endif
@@ -257,6 +258,16 @@ namespace ei {
     return buf;
   }
 
+  /// Fills tv with the monotonic clock. Deadlines are measured against this
+  /// clock, so a step of the wall clock (for example by NTP) cannot move them.
+  inline void monotonic_now(struct timeval& tv)
+  {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    tv.tv_sec  = ts.tv_sec;
+    tv.tv_usec = ts.tv_nsec / 1000;
+  }
+
   /// A helper class for dealing with 'struct timeval' structure. This class adds ability
   /// to perform arithmetic with the structure leaving the same footprint.
   class TimeVal
@@ -314,7 +325,7 @@ namespace ei {
     void clear()                { m_tv.tv_sec = 0; m_tv.tv_usec = 0; }
     bool zero()                 { return sec() == 0 && usec() == 0; }
     void add(int _sec, int _us) { m_tv.tv_sec += _sec; m_tv.tv_usec += _us; if (_sec || _us) normalize(); }
-    TimeVal& now(int addS=0, int addUS=0)   { gettimeofday(&m_tv, NULL); add(addS, addUS); return *this; }
+    TimeVal& now(int addS=0, int addUS=0)   { monotonic_now(m_tv); add(addS, addUS); return *this; }
 
     void operator-= (const TimeVal& tv) {
       m_tv.tv_sec -= tv.sec(); m_tv.tv_usec -= tv.usec(); normalize();
