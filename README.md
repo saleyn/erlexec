@@ -93,7 +93,8 @@ to the people running it in production.
 If erlexec saves you from a night of debugging orphaned processes, or keeps your
 systems running cleanly, a small contribution is a genuine thank-you that keeps
 this project alive and improving for everyone who depends on it. Thank you for
-being part of it.<br clear="right">
+being part of it.
+<br clear="right">
 
 ## Table of Contents
 
@@ -281,7 +282,7 @@ is properly set prior to starting the emulator.
 Platform-specific behaviour that broke or nearly broke the test suite on CI:
 macOS vs. Linux differences for `/bin/true` and unreaped zombies, Docker
 limitations for process-group notifications, and PTY stdout/stderr merging. See
-[guides/development/TESTING.md](guides/development/TESTING.md).
+[Testing Gotchas](guides/development/TESTING.md).
 
 ## Examples
 
