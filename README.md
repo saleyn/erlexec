@@ -157,6 +157,16 @@ defp deps do
 end
 ```
 
+`erlexec` is a plain Erlang application, so Elixir projects use it directly,
+with no Elixir wrapper. Elixir strings are Erlang binaries, and erlexec accepts
+them for commands, argument lists, working directories, and environment
+variables:
+
+```elixir
+{:ok, _pid, _os_pid} = :exec.run("sleep 10", [])
+{:ok, [stdout: ["hello\n"]]} = :exec.run("echo hello", [:sync, :stdout])
+```
+
 ## Precompiled Binaries
 
 Erlexec ships with precompiled `exec-port` binaries for popular platforms. When

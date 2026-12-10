@@ -177,6 +177,7 @@ exec_test_() ->
       ?tt(test_stdin()),
       ?tt(test_large_stdin()),
       ?tt(test_stdin_eof()),
+      ?tt(test_child_sigpipe_default()),
       ?tt(test_std(stdout)),
       ?tt(test_std(stderr)),
       ?tt(test_cmd()),
@@ -288,6 +289,13 @@ test_stdin() ->
   ok = exec:send(I, <<"Test data\n">>),
   ?receiveBytes({stdout,I,<<"Got: Test data\n">>}, 3000),
   ?receivePattern({'DOWN', _, process, P, normal}, 5000).
+
+% The port ignores SIGPIPE, but a child must get the default disposition back.
+% A shell that sends itself SIGPIPE must die of it and never print "survived".
+test_child_sigpipe_default() ->
+  R = exec:run("kill -PIPE $$; echo survived", [sync, stdout]),
+  ?assertMatch({error, _}, R),
+  ?assertEqual(nomatch, string:find(lists:flatten(io_lib:format("~p", [R])), "survived")).
 
 test_large_stdin() ->
   {ok, Pid, _} = exec:run("cat", [stdin, stdout, stderr]),

@@ -238,6 +238,11 @@ int main(int argc, char* argv[])
   sigaction(SIGINT,  &sterm, NULL);
   sigaction(SIGTERM, &sterm, NULL);
   sigaction(SIGHUP,  &sterm, NULL);
+
+  // Ignore SIGPIPE: a write to a closed pipe then returns EPIPE rather than
+  // raising a signal. Erlang shutdown is detected by EOF on the command pipe
+  // (see process_command), not by SIGPIPE.
+  sterm.sa_handler = SIG_IGN;
   sigaction(SIGPIPE, &sterm, NULL);
 
   // Process command arguments and do initialization

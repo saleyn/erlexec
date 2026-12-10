@@ -526,32 +526,12 @@ bool process_pid_input(CmdInfo& ci)
     const void*  p = s.c_str() + ci.stdin_wr_pos;
     int   n,   len = s.size()  - ci.stdin_wr_pos;
 
-    // SIGPIPE safety: the child may have exited (its stdin reader is gone)
-    // before this port has reaped it, and write() to such a pipe raises
-    // SIGPIPE. The port's global SIGPIPE handler would then shut down every
-    // process this port manages. Block SIGPIPE for the write so a closed stdin
-    // surfaces as EPIPE, which closes this child's stdin below. Same approach
-    // as the fanout writes in process_pid_output(). The event loop is
-    // single-threaded, so changing the process-wide signal mask here is
-    // race-free.
-    sigset_t sigpipe_set, old_set;
-    sigemptyset(&sigpipe_set);
-    sigaddset(&sigpipe_set, SIGPIPE);
-    sigprocmask(SIG_BLOCK, &sigpipe_set, &old_set);
-
+    // SIGPIPE is ignored by the port (see main() in exec.cpp), so a child whose
+    // stdin reader has exited makes write() return EPIPE. That closes this
+    // child's stdin below.
     while ((n = write(fd, p, len)) < 0 && errno == EINTR);
 
     auto err = errno;
-
-    // Discard a SIGPIPE raised by the write above so it does not fire when the
-    // mask is restored, then restore the previous mask.
-    sigset_t pending;
-    sigpending(&pending);
-    if (sigismember(&pending, SIGPIPE)) {
-      int discarded;
-      sigwait(&sigpipe_set, &discarded);
-    }
-    sigprocmask(SIG_SETMASK, &old_set, nullptr);
 
     if (n < 0)
       DEBUG(debug, "Error writing %d bytes to stdin (fd=%d) of pid %d: %s",
@@ -612,24 +592,9 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
         // so the first splice would empty the pipe and subsequent destinations
         // would get nothing.
         //
-        // SIGPIPE safety: unlike file fanout fds (which never raise SIGPIPE),
-        // sibling stdin pipes (Phase 10) CAN have their reader go away
-        // mid-stream (e.g. a downstream graph task exits early). write() to a
-        // pipe whose read-end is closed raises SIGPIPE, and the port's global
-        // SIGPIPE handler (installed to detect death of the Erlang<->port
-        // communication pipe, see exec.hpp::gotsignal) treats ANY SIGPIPE as a
-        // reason to shut the entire port down -- not just the one fd that
-        // failed. Block SIGPIPE for the duration of these fanout writes so a
-        // closed sibling pipe surfaces as a normal EPIPE errno (already handled
-        // below) instead of killing every process this port manages. No other
-        // threads exist in this single-threaded event loop, so
-        // blocking/restoring the process-wide signal mask here is race-free.
-        if (!ci.fanout_fds[stream_id].empty()) {
-          sigset_t sigpipe_set, old_set;
-          sigemptyset(&sigpipe_set);
-          sigaddset(&sigpipe_set, SIGPIPE);
-          sigprocmask(SIG_BLOCK, &sigpipe_set, &old_set);
-
+        // SIGPIPE is ignored by the port, so a sibling pipe whose reader has
+        // exited returns EPIPE from write() and is handled below.
+        if (!ci.fanout_fds[stream_id].empty())
           for (int dest_fd : ci.fanout_fds[stream_id]) {
             if (dest_fd < 0) continue;
             if (write(dest_fd, buf, n) < 0) {
@@ -640,17 +605,6 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
               DEBUG(debug > 1, "Wrote %d bytes to fanout fd %d", n, dest_fd);
             }
           }
-
-          // Discard any SIGPIPE that became pending while blocked (don't let it
-          // fire the moment we unblock), then restore the previous mask.
-          sigset_t pending;
-          sigpending(&pending);
-          if (sigismember(&pending, SIGPIPE)) {
-            int discarded;
-            sigwait(&sigpipe_set, &discarded);
-          }
-          sigprocmask(SIG_SETMASK, &old_set, nullptr);
-        }
 
         if (n < (int)sizeof(buf))
           break;
@@ -1136,6 +1090,14 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
     sigset_t sig;
     sigemptyset(&sig);
     sigprocmask(SIG_SETMASK, &sig, NULL);
+
+    // The port ignores SIGPIPE, and an ignored disposition survives execve().
+    // Restore the default so the child behaves as if it were started normally.
+    struct sigaction sigpipe_dfl;
+    sigpipe_dfl.sa_handler = SIG_DFL;
+    sigpipe_dfl.sa_flags   = 0;
+    sigemptyset(&sigpipe_dfl.sa_mask);
+    sigaction(SIGPIPE, &sigpipe_dfl, NULL);
 
     // Setup stdin/stdout/stderr redirect
     for (int fd=STDIN_FILENO; fd <= STDERR_FILENO; fd++) {

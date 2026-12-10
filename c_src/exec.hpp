@@ -759,10 +759,8 @@ inline void gotsigchild(int signal, siginfo_t* si, void* /*context*/)
 
 inline void gotsignal(int signal)
 {
-  if (signal == SIGTERM || signal == SIGINT || signal == SIGPIPE)
+  if (signal == SIGTERM || signal == SIGINT)
     terminated = true;
-  if (signal == SIGPIPE)
-    pipe_valid = false;
   DEBUG(debug, "Got signal: %d", signal);
 }
 
