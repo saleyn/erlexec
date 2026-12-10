@@ -24,8 +24,9 @@ sync_wait_test_() ->
       {timeout, ?TIMEOUT, fun stop_and_wait_unmonitored/0},
       {timeout, ?TIMEOUT, fun stop_and_wait_from_other_process/0},
       {timeout, ?TIMEOUT, fun ospid_keeps_unrelated_message/0}
-     ]}
-
+     ]},
+    {setup, fun start_exec/0, fun stop_exec/1,
+     [{timeout, ?TIMEOUT, fun sync_quiet_command_past_30s/0}]}
    ]}.
 
 %%-----------------------------------------------------------------------------
@@ -74,6 +75,11 @@ ospid_keeps_unrelated_message() ->
   end,
   _ = exec:stop(Pid),
   receive {'DOWN', OsPid, process, Pid, _} -> ok after 5000 -> ok end.
+
+% A command that prints nothing for 31 s must still return its output.
+sync_quiet_command_past_30s() ->
+  ?assertEqual({ok, [{stdout, [<<"done\n">>]}]},
+               exec:run(["/bin/sh", "-c", "sleep 31; echo done"], [sync, stdout])).
 
 %%-----------------------------------------------------------------------------
 %% Helpers

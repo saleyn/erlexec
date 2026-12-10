@@ -1399,7 +1399,10 @@ do_run(Cmd, Options, Timeout) when is_integer(Timeout) ->
   end.
 
 wait_for_ospid_exit(OsPid, Pid, OutAcc, ErrAcc) ->
-  % Note when a monitored process exits
+  % Note when a monitored process exits. There is no timeout: the wait ends
+  % with the process's 'DOWN'. The owner (exec port or manager) exiting also
+  % sends one, as port_closed. A run-time limit is set with the {timeout, Ms}
+  % option, which kills the process.
   receive
     {stdout, OsPid, Data} ->
       wait_for_ospid_exit(OsPid, Pid, [Data | OutAcc], ErrAcc);
@@ -1417,10 +1420,6 @@ wait_for_ospid_exit(OsPid, Pid, OutAcc, ErrAcc) ->
       {error, [Reason, {stats, Stats} | sync_res(OutAcc, ErrAcc)]};
     {'DOWN', OsPid, process, Pid, Reason} ->
       {error, [Reason | sync_res(OutAcc, ErrAcc)]}
-  after 30000 ->
-    % Timeout waiting for process to exit - likely a deadlock or stuck process
-    % Return error instead of throwing to allow caller to handle gracefully
-    {error, timeout}
   end.
 
 sync_res([], []) -> [];
