@@ -22,7 +22,8 @@ sync_wait_test_() ->
       {timeout, ?TIMEOUT, fun sync_stats_normal_exit/0},
       {timeout, ?TIMEOUT, fun sync_stats_failed_exit/0},
       {timeout, ?TIMEOUT, fun stop_and_wait_unmonitored/0},
-      {timeout, ?TIMEOUT, fun stop_and_wait_from_other_process/0}
+      {timeout, ?TIMEOUT, fun stop_and_wait_from_other_process/0},
+      {timeout, ?TIMEOUT, fun ospid_keeps_unrelated_message/0}
      ]}
 
    ]}.
@@ -61,6 +62,18 @@ stop_and_wait_from_other_process() ->
   after 8000 ->
     erlang:error(waiter_timed_out)
   end.
+
+ospid_keeps_unrelated_message() ->
+  {ok, Pid, OsPid} = start_ready_sleep([monitor]),
+  self() ! unrelated_message,
+  ?assertEqual(OsPid, exec:ospid(Pid)),
+  receive
+    unrelated_message -> ok
+  after 1000 ->
+    erlang:error(unrelated_message_consumed)
+  end,
+  _ = exec:stop(Pid),
+  receive {'DOWN', OsPid, process, Pid, _} -> ok after 5000 -> ok end.
 
 %%-----------------------------------------------------------------------------
 %% Helpers

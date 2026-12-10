@@ -842,8 +842,7 @@ ospid(Pid) when is_pid(Pid) ->
   Ref = make_ref(),
   Pid ! {{self(), Ref}, ospid},
   receive
-    {Ref, Reply} -> Reply;
-    Other        -> Other
+    {Ref, Reply} -> Reply
     after 5000   -> {error, timeout}
   end.
 
