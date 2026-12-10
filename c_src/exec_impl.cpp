@@ -636,6 +636,8 @@ static int getpty(int& fdmp, ei::StringBuffer<128>& err) {
     err.write("error %d on posix_openpt: %s\n", errno, strerror(errno));
     return -1;
   }
+  // Keep the master out of children forked while this pty job runs.
+  fcntl(fdm, F_SETFD, FD_CLOEXEC);
 
   rc = grantpt(fdm);
   if (rc != 0) {
@@ -782,6 +784,54 @@ bool propagate_caps(CmdOptions const& op, ei::StringBuffer<128>& err)
   return true;
 }
 
+//-----------------------------------------------------------------------------
+// Owns the fds that start_child() opens before fork(). Any early return closes
+// them. disarm() after a successful fork() hands them over to the parent, which
+// then manages them through stream_fd and CmdOptions.
+//-----------------------------------------------------------------------------
+class SpawnFds {
+public:
+  // sibling_fd is owned by the caller (stdin fed by a graph sibling), so it is
+  // never closed here.
+  SpawnFds(int (&stream_fd)[3][2], int sibling_fd)
+  : m_stream_fd(stream_fd)
+  , m_sibling_fd(sibling_fd)
+  {}
+
+  ~SpawnFds()
+  {
+    if (m_armed)
+      close_all();
+  }
+
+  SpawnFds(const SpawnFds&)            = delete;
+  SpawnFds& operator=(const SpawnFds&) = delete;
+
+  void disarm() { m_armed = false; }
+  void pty_master(int fd) { m_pty_master = fd; }
+  void own(int fd) { m_owned.push_back(fd); }
+
+private:
+  void close_all()
+  {
+    // In pty mode the master fd is stored in the stdin slot and in the
+    // stdout/stderr slot, so it is closed once below and skipped here.
+    for (auto& slots : m_stream_fd)
+      for (int& fd : slots)
+        if (fd >= 0 && fd != dev_null && fd != m_sibling_fd && fd != m_pty_master)
+          close_fd_if_open(fd);
+    close_fd_if_open(m_pty_master);
+    for (int& fd : m_owned)
+      close_fd_if_open(fd);
+  }
+
+  int (&m_stream_fd)[3][2];
+  int  m_sibling_fd;
+  int  m_pty_master = -1;
+  bool m_armed = true;
+  std::vector<int> m_owned;
+};
+
 pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
 {
   enum { RD = 0, WR = 1 };
@@ -794,6 +844,9 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
   };
 
   ei::StringBuffer<128> err;
+
+  // Closes every fd opened below on an early return or a failed fork().
+  SpawnFds spawn_fds(stream_fd, op.stdin_from_sibling());
 
   // Optionally setup pseudoterminal
   int fdm = 0;
@@ -808,6 +861,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
       error = err.c_str();
       return -1;
     }
+    spawn_fds.pty_master(fdm);
 
     // Configure PTY termios and winsz on the slave *before* fork() to eliminate
     // the race condition (issue #193) where the parent writes to the master fd
@@ -825,6 +879,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
       if (ptsname_r(fdm, pts_name_pre, sizeof(pts_name_pre)) == 0) {
         fds_pre = open(pts_name_pre, O_RDWR | O_NOCTTY);
         if (fds_pre >= 0) {
+          spawn_fds.own(fds_pre);
           if (!op.pty_echo()) {
             struct termios ios{};
             if (tcgetattr(fds_pre, &ios) == 0) {
@@ -972,13 +1027,9 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
       int extra_fd = open_file(dest.path.c_str(), flag, stream_name(i), err, dest.mode);
       if (extra_fd < 0) {
         error = err.c_str();
-        // Close any fanout fds already opened (this stream and earlier streams)
-        // before failing the whole start_child call.
-        for (int j = STDIN_FILENO; j <= i; j++)
-          for (int fd : op.opened_fanout_fds(j))
-            if (fd >= 0) close_fd_if_open(fd);
         return -1;
       }
+      spawn_fds.own(extra_fd);
       op.add_opened_fanout_fd(i, extra_fd);
       DEBUG(debug, "  Redirecting [%s -> fanout file:%s, fd:%d%s]",
           stream_name(i), dest.path.c_str(), extra_fd, dest.append ? " (append)" : " (truncate)");
@@ -1265,6 +1316,9 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
 
   // I am the parent
 
+  // From here on the parent owns the fds (see stream_fd and CmdOptions below).
+  spawn_fds.disarm();
+
   #ifdef __APPLE__
   // Close the pre-opened slave fd; the child has inherited it and uses it directly.
   if (op.pty() && fds_pre >= 0)
@@ -1496,8 +1550,15 @@ void close_stdin(CmdInfo& ci)
   DEBUG(debug, "Eof writing pid %d's stdin, closing fd=%d: %s",
       ci.cmd_pid, fd, strerror(errno));
   ci.stdin_wr_pos = 0;
+  const int closed_fd = fd;
   close_fd_if_open(fd);
   fd = REDIRECT_CLOSE;
+  // In pty mode stdout and stderr share this master fd. Invalidate their slots
+  // too, so erase_child() neither closes it again nor closes an fd that reuses
+  // its number.
+  for (int i = STDOUT_FILENO; i <= STDERR_FILENO; i++)
+    if (ci.stream_fd[i] == closed_fd)
+      ci.stream_fd[i] = REDIRECT_CLOSE;
   ci.stdin_queue.clear();
 }
 
