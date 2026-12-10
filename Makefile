@@ -25,7 +25,7 @@ path: ## Print the rebar3 code path
 	@echo $(shell $(REBAR) $@)
 
 doc docs: ## Generate documentation with ex_doc
-	mkdir -p $@
+	mkdir -p doc
 	$(REBAR) ex_doc
 
 test: ## Run the EUnit test suite

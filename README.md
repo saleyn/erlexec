@@ -1,4 +1,4 @@
-![Banner](https://github.com/saleyn/erlexec/blob/master/assets/erlexec-banner.png)
+![Banner](assets/erlexec-banner.png)
 
 # Erlexec - OS Process Manager for the Erlang VM
 
@@ -75,7 +75,7 @@ production stable.
 
 ## Donations
 
-<img src="https://github.com/saleyn/erlexec/blob/master/assets/erlexec-donate.png" alt="Donation" width="200" height="200" align="right">
+<img src="assets/erlexec-donate.png" alt="Donation" width="200" height="200" align="right">
 
 If you find this project useful, and use it in production systems, please donate
 to:
@@ -238,7 +238,7 @@ $ USE_POLL=0 make
 
 ## Architecture
 
-![Architecture](https://github.com/saleyn/erlexec/blob/master/assets/erlexec-architecture.png)
+![Architecture](assets/erlexec-architecture.png)
 
 <!--
 <pre>
