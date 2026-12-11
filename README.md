@@ -269,7 +269,7 @@ $ USE_POLL=0 make
 
 ## Configuration Options
 
-See description of types in {@link exec:exec_options()}.
+See description of types in `t:exec:exec_options/0`.
 
 The `exec-port` program requires the `SHELL` variable to be set. If you are
 running Erlang inside a docker container, you might need to ensure that `SHELL`
