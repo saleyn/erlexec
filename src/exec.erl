@@ -1185,7 +1185,7 @@ init([Options]) ->
                                                   andalso User/=root
                                                   andalso User/="root")) ->
         % Asked to enable root, but running as non-root, and have SUID: use sudo.
-        ["/usr/bin/sudo"] ++ Valgr ++ [Exe0] ++ Args ++ Caps;
+        ["/usr/bin/sudo" | Valgr ++ [Exe0] ++ Args ++ Caps];
       true ->
         Valgr ++ [Exe0] ++ Args ++ Caps
     end,
