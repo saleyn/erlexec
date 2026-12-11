@@ -795,7 +795,8 @@ void dispatch_ready_fd(int fd)
 //-----------------------------------------------------------------------------
 void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
 {
-  char buf[4096];
+  // Static: the port is single-threaded, and this function does not recurse.
+  static char buf[MAX_OUTPUT_CHUNK];
   bool dead = false;
 
   assert(stream_id >= STDOUT_FILENO && stream_id <= STDERR_FILENO);

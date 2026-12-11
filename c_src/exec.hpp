@@ -123,6 +123,11 @@ const constexpr int KILL_TIMEOUT_SEC = 5;
 // Max number of seconds to sleep in the select() call
 const constexpr int SLEEP_TIMEOUT_SEC = 5;
 
+// Max bytes of child output read at once and sent to Erlang in one message.
+// The port uses {packet, 2}, so a message holds at most 65535 bytes; the rest
+// is left for the encoding of {0, {stdout, OsPid, Data}} (about 25 bytes).
+const constexpr int MAX_OUTPUT_CHUNK = 0xFFFF - 256;
+
 // Max number of microseconds between check_children() runs while the event loop
 // is busy (e.g., a child streams output continuously); see issue #218.
 const  constexpr int64_t CHECK_CHILDREN_INTERVAL_USEC = 100'000;
@@ -682,7 +687,7 @@ bool    set_pid_winsz(CmdInfo& ci, int rows, int cols);
 bool    set_pty_opt(struct termios* tio, const std::string& key, int value);
 bool    set_cloexec_flag(int fd, bool value);
 bool    process_pid_input(CmdInfo& ci);
-void    process_pid_output(CmdInfo& ci, int stream_id, int maxsize = 4096);
+void    process_pid_output(CmdInfo& ci, int stream_id, int maxsize = MAX_OUTPUT_CHUNK);
 // Child stream registrations are re-synced for pids marked here, before the next wait.
 void    mark_child_sync(pid_t pid);
 void    sync_marked_children();
