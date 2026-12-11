@@ -57,6 +57,8 @@ graph_test_() ->
                      {timeout, 10, ?_test(test_run_graph_level_timeout_kills_all())}},
                  {"graph-level timeout does not fire when graph finishes in time",
                      ?_test(test_run_graph_level_timeout_no_premature_fire())},
+                 {"mixed sibling and sink producer delivers each chunk once",
+                     ?_test(test_run_graph_mixed_sibling_and_sink_no_duplicates())},
                  {"failed graph start releases its sibling pipe fds",
                      {timeout, 60, ?_test(test_run_graph_failed_start_releases_sibling_pipes())}},
                  {"graph-level timeout escalates to SIGKILL for tasks ignoring SIGTERM",
@@ -644,6 +646,18 @@ wait_exec_port_fds_at_most(Max, N) ->
             timer:sleep(100),
             wait_exec_port_fds_at_most(Max, N - 1)
     end.
+
+%% Guard: a producer whose stdout feeds a sibling's stdin and also a sink. The sibling
+%% stdin is connected natively, and the sink receives its own copy. Each chunk must
+%% reach the consumer once: 4 bytes to the sink plus 4 bytes of consumer output.
+test_run_graph_mixed_sibling_and_sink_no_duplicates() ->
+    Graph = [
+        #{id => p, cmd => "printf 'a\\nb\\n'", stdout => [{to, c, stdin}, erl]},
+        #{id => c, cmd => "cat", stdin => {from, p, stdout}}
+    ],
+    {ok, Out} = exec:run_graph(Graph, [sync, stdout]),
+    Total = lists:sum([byte_size(D) || {stdout, Ds} <- Out, D <- Ds]),
+    ?assertEqual(8, Total).
 
 %% A graph-level timeout generous enough to cover the graph's actual run time must
 %% not fire -- the graph should complete normally.

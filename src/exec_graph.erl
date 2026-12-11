@@ -505,23 +505,16 @@ forward_native_output(Stream, Data, #{owner := Owner, graph_ospid := GraphOsPid}
 route_native_stream(FromId, Stream, Data, State0) ->
   %% File redirects for PURE-FILE cases are now handled natively by C++ (via {stdout_files,...} option).
   %% But MIXED cases (file + sink/task destinations) still need file routing here.
-  %% Task-to-task piping still flows through Erlang until native sibling pipes are implemented (TODO Phase 10).
-  %% Sink delivery is always handled here (Erlang-side message dispatch).
+  %% Task-to-task piping (edges into a stdin) is native: allocate_sibling_pipes/1 connects
+  %% the producer's stdout/stderr to the consumer's stdin in the port, so this function
+  %% does not forward those chunks. Sink delivery is always handled here (Erlang-side
+  %% message dispatch).
   Targets = maps:get({FromId, Stream}, maps:get(edges_by_source, State0), []),
   lists:foldl(
     fun(#{to := ToPath, to_port := file}, StateAcc) ->
       %% File routing for MIXED cases (pure-file cases are already handled natively by C++).
       exec:write_file(ToPath, Data),
       StateAcc;
-       (#{to := ToId, to_port := stdin}, StateAcc) ->
-      %% Route to sibling task's stdin (until native sibling pipes are implemented).
-      case maps:get(ToId, maps:get(proc_map, StateAcc), undefined) of
-        #{ospid := ToOsPid} ->
-          _ = exec:send(ToOsPid, Data),
-          StateAcc;
-        _ ->
-          StateAcc
-      end;
        (#{to := ToId, to_port := sink}, StateAcc) ->
       deliver_sink(ToId, Stream, FromId, Data, StateAcc);
        (_, StateAcc) ->
