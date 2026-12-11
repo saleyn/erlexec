@@ -342,10 +342,17 @@ run_graph_native_async(NodeMap, Edges, GraphOpts) ->
     true  -> link(Worker);
     false -> ok
   end,
+  %% Monitor the worker so a crash before the graph starts is reported to the
+  %% caller instead of leaving it blocked in this receive forever.
+  Ref = erlang:monitor(process, Worker),
   receive
     {graph_started, GraphOsPid, Worker} ->
+      erlang:demonitor(Ref, [flush]),
       {ok, Worker, GraphOsPid};
     {graph_start_failed, GraphOsPid, Reason} ->
+      erlang:demonitor(Ref, [flush]),
+      {error, Reason};
+    {'DOWN', Ref, process, Worker, Reason} ->
       {error, Reason}
   end.
 
@@ -361,15 +368,12 @@ run_graph_native_async_worker(Owner, GraphOsPid, NotifyMonitor, NotifyTaskMonito
     ok
   else
     {error, Reason} ->
-      notify_error(NotifyMonitor, Owner, GraphOsPid, Reason),
-      exit(Reason)
+      %% The caller is waiting for graph_started or graph_start_failed, so reply
+      %% to it directly. Exit normally: a linked caller must not be killed after
+      %% it has received this error.
+      Owner ! {graph_start_failed, GraphOsPid, Reason},
+      exit(normal)
   end.
-
-% Helper to avoid duplication
-notify_error(true, Owner, GraphOsPid, Reason) ->
-  Owner ! {'DOWN', GraphOsPid, process, self(), Reason};
-notify_error(false, _Owner, _GraphOsPid, _Reason) ->
-  ok.
 
 init_native_state(NodeMap, Edges, GraphOpts, ProcMap, PidToId,
     Mode, Owner, GraphOsPid, NotifyMonitor) ->

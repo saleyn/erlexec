@@ -57,6 +57,8 @@ graph_test_() ->
                      {timeout, 10, ?_test(test_run_graph_level_timeout_kills_all())}},
                  {"graph-level timeout does not fire when graph finishes in time",
                      ?_test(test_run_graph_level_timeout_no_premature_fire())},
+                 {"async graph start failure returns error instead of hanging",
+                     {timeout, 10, ?_test(test_run_graph_async_start_failure_returns_error())}},
                  {"stats + task_monitor together do not crash the graph worker (regression)",
                      ?_test(test_run_graph_stats_with_task_monitor_no_crash())},
                  {"per-task stats field attaches StatsMap to task_monitor reason only",
@@ -542,6 +544,16 @@ test_run_graph_level_timeout_no_premature_fire() ->
     Graph = [#{id => a, cmd => "echo done"}],
     R = exec:run_graph(Graph, #{run_options => [sync, stdout], timeout => 5000}),
     ?assertEqual({ok, [{stdout, [<<"done\n">>]}]}, R).
+
+%% Regression: an async graph whose worker crashes before it reports graph_started
+%% (here: a node with an invalid timeout value, which crashes add_task_timeout_opt/2
+%% inside the worker) used to leave the caller blocked forever in
+%% run_graph_native_async/3. It must now return {error, _} promptly.
+test_run_graph_async_start_failure_returns_error() ->
+    Graph = [#{id => a, cmd => "echo hi", timeout => foo}],
+    {Elapsed, R} = timer:tc(fun() -> exec:run_graph(Graph, [stdout]) end),
+    ?assertMatch({error, _}, R),
+    ?assert(Elapsed < 5000000, {async_start_failure_hung, Elapsed}).
 
 %% --------------------------------------------------------------------------
 %% stats tests (run_options pass-through + per-task node field)
