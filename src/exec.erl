@@ -1228,16 +1228,16 @@ init([Options]) ->
 %%----------------------------------------------------------------------
 handle_call({port, Instruction}, From, #state{last_trans=Last, trans=Pending} = State) ->
   try is_port_command(Instruction, element(1, From), State) of
-  {ok, Term} ->
-    erlang:port_command(State#state.port, term_to_binary({0, Term})),
-    {reply, ok, State};
-  {ok, _, _, _, _} when map_size(Pending) =:= ?MAX_TRANS_ID ->
-    {reply, {error, too_many_transactions}, State};
-  {ok, Term, Link, Sync, PidOpts} ->
-    Next = next_trans(Last, Pending),
-    erlang:port_command(State#state.port, term_to_binary({Next, Term})),
-    Requests = Pending#{Next => {From, Link, Sync, PidOpts}},
-    {noreply, State#state{last_trans=Next, trans=Requests}}
+    {ok, Term} ->
+      erlang:port_command(State#state.port, term_to_binary({0, Term})),
+      {reply, ok, State};
+    {ok, _, _, _, _} when map_size(Pending) =:= ?MAX_TRANS_ID ->
+      {reply, {error, too_many_transactions}, State};
+    {ok, Term, Link, Sync, PidOpts} ->
+      Next = next_trans(Last, Pending),
+      erlang:port_command(State#state.port, term_to_binary({Next, Term})),
+      Requests = Pending#{Next => {From, Link, Sync, PidOpts}},
+      {noreply, State#state{last_trans=Next, trans=Requests}}
   catch _:{error, Why} ->
     {reply, {error, Why}, State}
   end;
@@ -1260,50 +1260,56 @@ handle_cast(_Msg, State) ->
 %%          {noreply, State, Timeout} |
 %%          {stop, Reason, State}            (terminate/2 is called)
 %%----------------------------------------------------------------------
+handle_info({Port, {data, <<Tag, OsPid:32, Data/binary>>}}, #state{port=Port, debug=Debug} = State)
+    when Tag =:= 1; Tag =:= 2 ->
+  % Child output comes as a raw frame rather than an encoded term (which always
+  % starts with 131), so Data is a sub-binary of the port message: not copied.
+  Stream = case Tag of 1 -> stdout; 2 -> stderr end,
+  debug(Debug, "~w got ~w bytes of ~w from port for ~w\n",
+        [?MODULE, byte_size(Data), Stream, OsPid]),
+  send_to_ospid_owner(OsPid, {Stream, Data}),
+  {noreply, State};
 handle_info({Port, {data, Bin}}, #state{port=Port, debug=Debug} = State) ->
   Msg = binary_to_term(Bin),
   debug(Debug, "~w got msg from port: ~p\n", [?MODULE, Msg]),
   case Msg of
-  {N, Reply} when N =/= 0 ->
-    case maps:take(N, State#state.trans) of
-      {{{Pid,_} = From, MonType, Sync, PidOpts}, Pending} ->
-        NewReply = maybe_add_monitor(Reply, Pid, MonType, Sync, PidOpts, Debug),
-        gen_server:reply(From, NewReply),
-        {noreply, State#state{trans=Pending}};
-      error ->
-        {noreply, State}
-    end;
-  {0, {Stream, OsPid, Data}} when Stream =:= stdout; Stream =:= stderr ->
-    send_to_ospid_owner(OsPid, {Stream, Data}),
-    {noreply, State};
-  {0, {pid_stats, OsPid, WallMs, HaveRusage, UtimeUs, StimeUs, MaxrssKb}} ->
-    %% Delivered just before the exit_status for the same OsPid (port write-order
-    %% guarantees it arrives first). See exec:cmd_option()'s `stats` doc.
-    StatsMap = case HaveRusage of
-      true ->
-        #{wall_time_ms => WallMs, utime_us => UtimeUs, stime_us => StimeUs,
-          maxrss_kb => MaxrssKb};
-      false ->
-        #{wall_time_ms => WallMs}
-    end,
-    send_to_ospid_owner(OsPid, {stats, StatsMap}),
-    {noreply, State};
-  {0, {group_exit, OsPid, GroupPgid, Result}} ->
-    %% The process group of a kill_group command is empty (ok), or a member outlived the SIGKILL
-    %% grace period (timeout). See the notify_group_exit option.
-    notify_group_exit_owner(OsPid, GroupPgid, Result),
-    {noreply, State};
-  {0, {exit_status, OsPid, Status}} ->
-    debug(Debug, "Pid ~w exited with status: ~s{~w,~w}\n",
-    [OsPid, if (((Status band 16#7F)+1) bsr 1) > 0 -> "signaled "; true -> "" end,
-    (Status band 16#FF00 bsr 8), Status band 127]),
-    notify_ospid_owner(OsPid, Status),
-    {noreply, State};
-  {0, ok} ->
-    {noreply, State};
-  {0, Ignore} ->
-    error_logger:warning_msg("~w [~w] unknown msg: ~p\n", [self(), ?MODULE, Ignore]),
-    {noreply, State}
+    {N, Reply} when N =/= 0 ->
+      case maps:take(N, State#state.trans) of
+        {{{Pid,_} = From, MonType, Sync, PidOpts}, Pending} ->
+          NewReply = maybe_add_monitor(Reply, Pid, MonType, Sync, PidOpts, Debug),
+          gen_server:reply(From, NewReply),
+          {noreply, State#state{trans=Pending}};
+        error ->
+          {noreply, State}
+      end;
+    {0, {pid_stats, OsPid, WallMs, HaveRusage, UtimeUs, StimeUs, MaxrssKb}} ->
+      %% Delivered just before the exit_status for the same OsPid (port write-order
+      %% guarantees it arrives first). See exec:cmd_option()'s `stats` doc.
+      StatsMap = case HaveRusage of
+        true ->
+          #{wall_time_ms => WallMs, utime_us => UtimeUs, stime_us => StimeUs,
+            maxrss_kb => MaxrssKb};
+        false ->
+          #{wall_time_ms => WallMs}
+      end,
+      send_to_ospid_owner(OsPid, {stats, StatsMap}),
+      {noreply, State};
+    {0, {group_exit, OsPid, GroupPgid, Result}} ->
+      %% The process group of a kill_group command is empty (ok), or a member outlived the SIGKILL
+      %% grace period (timeout). See the notify_group_exit option.
+      notify_group_exit_owner(OsPid, GroupPgid, Result),
+      {noreply, State};
+    {0, {exit_status, OsPid, Status}} ->
+      debug(Debug, "Pid ~w exited with status: ~s{~w,~w}\n",
+      [OsPid, if (((Status band 16#7F)+1) bsr 1) > 0 -> "signaled "; true -> "" end,
+      (Status band 16#FF00 bsr 8), Status band 127]),
+      notify_ospid_owner(OsPid, Status),
+      {noreply, State};
+    {0, ok} ->
+      {noreply, State};
+    {0, Ignore} ->
+      error_logger:warning_msg("~w [~w] unknown msg: ~p\n", [self(), ?MODULE, Ignore]),
+      {noreply, State}
   end;
 
 handle_info({Port, {exit_status, 0}}, #state{port=Port} = State) ->

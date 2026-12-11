@@ -700,7 +700,7 @@ int     send_pid_stats_term(pid_t pid, int64_t wall_ms, bool have_rusage, const 
 int     send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out);
 int     send_error_str(int transId, bool asAtom, const char* fmt, ...);
 int     send_pid_list(int transId, const MapChildrenT& children);
-int     send_ospid_output(int pid, const char* type, const char* data, int len);
+int     send_ospid_output(int pid, int stream_id, const char* data, int len);
 
 // If group_joined is not null, it is set to false when the parent could not
 // move the child into the requested {group, Pgid} (issue #218); the child then

@@ -11,6 +11,7 @@
 #include <ctype.h>
 #include <queue>
 #include <unordered_map>
+#include <sys/uio.h>
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
@@ -815,7 +816,7 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
         // explicit {stdout}, then ci.fanout_forced[stream_id] will be true and
         // we skip Erlang delivery.
         if (!ci.fanout_forced[stream_id]) {
-          send_ospid_output(ci.cmd_pid, stream_name(stream_id), buf, n);
+          send_ospid_output(ci.cmd_pid, stream_id, buf, n);
         }
 
         // Fanout to additional destination files and sibling pipes. Note: we
@@ -2751,16 +2752,48 @@ int send_group_exit_term(pid_t os_pid, pid_t gid, bool timed_out)
   return result;
 }
 
-int send_ospid_output(int pid, const char* type, const char* data, int len)
+//-----------------------------------------------------------------------------
+// Child output is sent as a raw frame, not as an encoded term, so that neither
+// side copies the data: <<Tag:8, OsPid:32, Data/binary>>, with Tag 1 for stdout
+// and 2 for stderr. An encoded term always starts with 131, so the Erlang side
+// tells the two apart by the first byte. The header and the data are written
+// with one writev(), straight from the read buffer.
+//-----------------------------------------------------------------------------
+int send_ospid_output(int pid, int stream_id, const char* data, int len)
 {
-  eis.reset();
-  eis.encodeTupleSize(2);
-  eis.encode(0);
-  eis.encodeTupleSize(3);
-  eis.encode(atom_t(type));
-  eis.encode(pid);
-  eis.encode(data, len);
-  return eis.write();
+  const size_t body = 1 + 4 + size_t(len);
+  if (body > 0xFFFF)  // Cannot happen: len <= MAX_OUTPUT_CHUNK
+    return -1;
+
+  const uint32_t upid = uint32_t(pid);
+  uint8_t hdr[7] = {
+    uint8_t(body >> 8), uint8_t(body),                 // {packet, 2} length
+    uint8_t(stream_id == STDOUT_FILENO ? 1 : 2),
+    uint8_t(upid >> 24), uint8_t(upid >> 16), uint8_t(upid >> 8), uint8_t(upid)
+  };
+  struct iovec iov[2] = {
+    { hdr, sizeof(hdr) },
+    { const_cast<char*>(data), size_t(len) }
+  };
+
+  struct iovec* v      = iov;
+  int           iovcnt = 2;
+  while (iovcnt > 0) {
+    ssize_t n = writev(eis.write_handle(), v, iovcnt);
+    if (n < 0) {
+      if (errno == EINTR)
+        continue;
+      return -1;
+    }
+    // Skip what was written, and resume a partly written entry.
+    for (; iovcnt > 0 && size_t(n) >= v->iov_len; ++v, --iovcnt)
+      n -= ssize_t(v->iov_len);
+    if (iovcnt > 0) {
+      v->iov_base = static_cast<char*>(v->iov_base) + n;
+      v->iov_len -= size_t(n);
+    }
+  }
+  return int(sizeof(hdr) + size_t(len));
 }
 
 //-----------------------------------------------------------------------------
