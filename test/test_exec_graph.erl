@@ -57,6 +57,8 @@ graph_test_() ->
                      {timeout, 10, ?_test(test_run_graph_level_timeout_kills_all())}},
                  {"graph-level timeout does not fire when graph finishes in time",
                      ?_test(test_run_graph_level_timeout_no_premature_fire())},
+                 {"failed graph start releases its sibling pipe fds",
+                     {timeout, 60, ?_test(test_run_graph_failed_start_releases_sibling_pipes())}},
                  {"graph-level timeout escalates to SIGKILL for tasks ignoring SIGTERM",
                      {timeout, 30, ?_test(test_run_graph_level_timeout_escalates_to_kill())}},
                  {"graph worker ignores unexpected messages",
@@ -595,6 +597,52 @@ wait_until_dead(Pid, N) ->
             wait_until_dead(Pid, N - 1);
         _ ->
             true
+    end.
+
+%% Regression: a graph that failed to start after its sibling pipes were allocated
+%% left both ends of each pipe open in the port (2 fds per failed start). Each failure
+%% must now release them. Counts the fds of the exec-port child of this VM (Linux only).
+test_run_graph_failed_start_releases_sibling_pipes() ->
+    case exec_port_fd_count() of
+        undefined ->
+            ok;
+        Before ->
+            Graph = [
+                #{id => a, cmd => "echo a", stdout => {to, b, stdin}},
+                #{id => b, cmd => "cat", stdin => {from, a, stdout}, timeout => foo}
+            ],
+            [exec:run_graph(Graph, [sync, stdout]) || _ <- lists:seq(1, 10)],
+            ?assert(wait_exec_port_fds_at_most(Before, 50),
+                    {sibling_pipe_fds_leaked, Before, exec_port_fd_count()})
+    end.
+
+%% Total open fds of the exec-port processes started by this VM, or undefined when
+%% they cannot be counted (no pgrep or /proc).
+exec_port_fd_count() ->
+    Pids = string:tokens(
+        os:cmd("pgrep -P " ++ os:getpid() ++ " -f priv/exec-port 2>/dev/null"),
+        "\n"),
+    case Pids of
+        [] ->
+            undefined;
+        _ ->
+            Counts = [string:trim(os:cmd("ls /proc/" ++ string:trim(P) ++ "/fd 2>/dev/null | wc -l"))
+                      || P <- Pids],
+            case lists:any(fun(C) -> C =:= "" orelse C =:= "0" end, Counts) of
+                true -> undefined;
+                false -> lists:sum([list_to_integer(C) || C <- Counts])
+            end
+    end.
+
+wait_exec_port_fds_at_most(_Max, 0) ->
+    false;
+wait_exec_port_fds_at_most(Max, N) ->
+    case exec_port_fd_count() of
+        Count when is_integer(Count), Count =< Max ->
+            true;
+        _ ->
+            timer:sleep(100),
+            wait_exec_port_fds_at_most(Max, N - 1)
     end.
 
 %% A graph-level timeout generous enough to cover the graph's actual run time must

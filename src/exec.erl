@@ -67,7 +67,7 @@ versa.
   run_graph/2,
   run_container/1,
   run_link/2, run_link/3,
-  write_file/2, open_pipe/0,
+  write_file/2, open_pipe/0, close_pipe/1,
   manage/2, send/2, winsz/3, pty_opts/2,
   which_children/0, kill/2,       setpgid/2, stop/1, stop_and_wait/2,
   ospid/1, pid/1,   status/1,     signal/1,  signal_to_int/1, debug/1
@@ -894,6 +894,11 @@ to `run/2` via the `{stdin_from_sibling, ReadFd}` and
 open_pipe() ->
   gen_server:call(?MODULE, {port, {open_pipe}}).
 
+%% Graph-internal: release a fd from open_pipe/0 that no graph task has consumed.
+-spec close_pipe(integer()) -> ok.
+close_pipe(Fd) when is_integer(Fd) ->
+  gen_server:call(?MODULE, {port, {close_pipe, Fd}}).
+
 %%-------------------------------------------------------------------------
 -doc """
 Set the pty terminal `Rows` and `Cols` of the OS process identified by `OsPid`.
@@ -1694,6 +1699,8 @@ is_port_command({write_file, Path, Data}, _Pid, _State)
   {ok, {write_file, Path, Data}};
 is_port_command({open_pipe}, _Pid, _State) ->
   {ok, {open_pipe}, undefined, undefined, []};
+is_port_command({close_pipe, Fd}, _Pid, _State) when is_integer(Fd) ->
+  {ok, {close_pipe, Fd}, undefined, undefined, []};
 is_port_command({winsz, Pid, Rows, Cols}, _Pid, _State)
     when is_pid(Pid), is_integer(Rows), is_integer(Cols) ->
   case ets:lookup(exec_mon, Pid) of

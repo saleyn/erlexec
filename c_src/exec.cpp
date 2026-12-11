@@ -86,7 +86,9 @@
   Status = integer()
 */
 
+#include <set>
 #include "exec.hpp"
+#include "fd_raii.hpp"
 #if defined(USE_POLL) && USE_POLL
 # include <sys/poll.h>
 #endif
@@ -111,6 +113,9 @@ static bool finalize_group_isolated = false;
 static int run_as_euid    = std::numeric_limits<int>::max();
 static std::string g_capabilities = "";  // Custom capabilities to set on startup
 static std::map<std::string, int> g_file_sinks;
+// Sibling pipe fds handed out by {open_pipe} that no spawn has consumed yet.
+// {close_pipe, Fd} may close only these, so a stale or foreign fd is never touched.
+static std::set<int> g_pending_pipe_fds;
 
 //-----------------------------------------------------------------------------
 // Types & variables
@@ -131,6 +136,17 @@ bool    process_command(bool is_err);
 void    initialize(int userid, bool use_alt_fds, bool is_root,
            bool requested_root);
 int     finalize();
+
+// Called after a successful spawn: the sibling fds handed to that child are now
+// owned by the child or by its CmdInfo, so they are no longer pending.
+static void consume_sibling_pipe_fds(const CmdOptions& po)
+{
+  if (po.stdin_from_sibling() >= 0)
+    g_pending_pipe_fds.erase(po.stdin_from_sibling());
+  for (int i = STDOUT_FILENO; i <= STDERR_FILENO; ++i)
+    for (const auto& writer : po.sibling_stdin_writes(i))
+      g_pending_pipe_fds.erase(writer.second);
+}
 
 static int get_or_open_file_sink_fd(const std::string& path)
 {
@@ -487,8 +503,8 @@ bool process_command(bool is_err)
     return false;
   }
 
-  enum CmdTypeT        {  MANAGE,  RUN,  STOP,  KILL,  LIST,  SHUTDOWN,  STDIN,  DEBUG,  WINSZ,  PTY_OPTS,  WRITE_FILE,  OPEN_PIPE  } cmd;
-  const char* cmds[] = { "manage","run","stop","kill","list","shutdown","stdin","debug","winsz","pty_opts","write_file","open_pipe" };
+  enum CmdTypeT        {  MANAGE,  RUN,  STOP,  KILL,  LIST,  SHUTDOWN,  STDIN,  DEBUG,  WINSZ,  PTY_OPTS,  WRITE_FILE,  OPEN_PIPE,  CLOSE_PIPE  } cmd;
+  const char* cmds[] = { "manage","run","stop","kill","list","shutdown","stdin","debug","winsz","pty_opts","write_file","open_pipe","close_pipe" };
 
   /* Determine the command */
   if ((int)(cmd = (CmdTypeT) eis.decodeAtomIndex(cmds, command)) < 0) {
@@ -583,6 +599,7 @@ bool process_command(bool is_err)
         // its exit status as before, but group cleanup is never armed against a
         // group it did not join (issue #218).
         bool join_failed = po.kill_group() && !group_joined;
+        consume_sibling_pipe_fds(po);
         // PTY children create their own session/process group via setsid().
         // When kill_group is set and a specific group is requested, use the
         // requested group instead of the actual current group. This prevents
@@ -805,6 +822,8 @@ bool process_command(bool is_err)
         send_error_str(transId, false, "%s", err.c_str());
         break;
       }
+      g_pending_pipe_fds.insert(fds[0]);
+      g_pending_pipe_fds.insert(fds[1]);
       eis.reset();
       eis.encodeTupleSize(2);
       eis.encode(transId);
@@ -813,6 +832,23 @@ bool process_command(bool is_err)
       eis.encode(fds[0]);
       eis.encode(fds[1]);
       eis.write();
+      break;
+    }
+    case CLOSE_PIPE: {
+      // {close_pipe, Fd::integer()}
+      // Graph-only: release a sibling pipe fd from {open_pipe} that no spawn has
+      // consumed, e.g. after the graph failed to start. Fds that are not pending
+      // (already consumed, or never opened by {open_pipe}) are left alone.
+      long fd;
+      if (arity != 2 || eis.decodeInt(fd) < 0) {
+        send_error_str(transId, true, "badarg");
+        break;
+      }
+      if (g_pending_pipe_fds.erase(static_cast<int>(fd)) > 0) {
+        int pending_fd = static_cast<int>(fd);
+        close_fd_if_open(pending_fd);
+      }
+      send_ok(transId, -1);
       break;
     }
   }

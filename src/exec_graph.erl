@@ -722,9 +722,9 @@ allocate_sibling_pipes(Edges) ->
           %% Store read-end for consumer (used directly as its stdin fd at spawn time).
           maps:put({ConsumerId, stdin}, ReadFd, Acc1);
         {error, Reason} ->
-          %% Pipe allocation failures are rare (fd exhaustion); propagate as an
-          %% exception since this runs before any task has been spawned yet --
-          %% there's nothing to roll back, we just abort the whole graph run.
+          %% Pipe allocation failures are rare (fd exhaustion). Release the pipes
+          %% already allocated for this graph, then abort the whole graph run.
+          close_sibling_pipes(Acc0),
           throw({error, {sibling_pipe_alloc_failed, Reason}})
       end
     end,
@@ -743,10 +743,30 @@ start_native_processes(NodeMap, Edges, IOPlan) ->
   %% nothing has been spawned yet, there's nothing to roll back.
   try allocate_sibling_pipes(Edges) of
     SiblingPipeAllocs ->
-      start_native_processes_1(ProcNodes, StartOpts, TaskPlansById, SiblingPipeAllocs)
+      case start_native_processes_1(ProcNodes, StartOpts, TaskPlansById, SiblingPipeAllocs) of
+        {ok, _, _} = Ok ->
+          Ok;
+        {error, _} = Error ->
+          %% Pipes that no started task consumed are still open in the port. Release them.
+          close_sibling_pipes(SiblingPipeAllocs),
+          Error
+      end
   catch
     throw:{error, _} = Error -> Error
   end.
+
+%% Release every sibling pipe fd that is still open. exec's port closes only fds
+%% that no spawn has consumed, so fds already owned by a running task are left alone.
+close_sibling_pipes(Allocs) ->
+  lists:foreach(fun(Fd) -> _ = exec:close_pipe(Fd) end, sibling_pipe_fds(Allocs)).
+
+sibling_pipe_fds(Allocs) ->
+  lists:flatmap(
+    fun({{_, stdin}, Fd}) when is_integer(Fd) -> [Fd];
+       ({_, Writers}) when is_list(Writers) -> [Fd || {_, Fd} <- Writers];
+       (_) -> []
+    end,
+    maps:to_list(Allocs)).
 
 start_native_processes_1(ProcNodes, StartOpts, TaskPlansById, SiblingPipeAllocs) ->
   %% Process group sequencing: there is no synthetic/pre-generated GID -- the kernel assigns
@@ -763,19 +783,15 @@ start_native_processes([{Id, Node} | T], StartOpts, TaskPlansById, SiblingPipeAl
     undefined -> [{group, 0} | StartOpts];
     _         -> [{group, GroupGid0} | StartOpts]
   end,
-  %% Pure-file streams are redirected natively at spawn time (bypassing Erlang entirely for
-  %% that stream's data). Sibling-pipe destinations are also connected natively.
-  %% Mixed/pure-task/exposed streams keep the default stream-to-self behavior from StartOpts
-  %% and are routed in route_native_stream/4 (for sink delivery).
-  TaskPlan = maps:get(Id, TaskPlansById, #{}),
-  TaskOpts1 = add_file_redirect_opts(TaskPlan, GroupOpts),
-  %% Add sibling pipe options for this task's outputs and inputs.
-  TaskOpts2 = add_sibling_pipe_opts(Id, TaskOpts1, SiblingPipeAllocs),
-  %% Add this task's own per-task {timeout, Ms} watchdog, if specified in its node map.
-  TaskOpts3 = add_task_timeout_opt(Node, TaskOpts2),
-  %% Add this task's own `stats` request, if specified in its node map.
-  TaskOpts = add_task_stats_opt(Node, TaskOpts3),
-  case exec:run(maps:get(cmd, Node), TaskOpts) of
+  %% A crash while building this task's options must not escape. The tasks already
+  %% started would keep running and the sibling pipes would leak. Report it as a
+  %% spawn failure, so the cleanup below runs.
+  Spawn = try
+    spawn_native_task(Id, Node, GroupOpts, TaskPlansById, SiblingPipeAllocs)
+  catch
+    Class:Reason -> {error, {task_start_failed, Id, {Class, Reason}}}
+  end,
+  case Spawn of
     {ok, Pid, OsPid} ->
       ProcMap = maps:put(Id, #{pid => Pid, ospid => OsPid}, ProcMap0),
       PidToId = maps:put(OsPid, Id, PidToId0),
@@ -795,6 +811,22 @@ start_native_processes([{Id, Node} | T], StartOpts, TaskPlansById, SiblingPipeAl
   end;
 start_native_processes([], _StartOpts, _TaskPlansById, _SiblingPipeAllocs, ProcMap, PidToId, _GroupGid) ->
   {ok, ProcMap, PidToId}.
+
+%% Spawn one task of the graph: build its per-task options and call exec:run/2.
+spawn_native_task(Id, Node, GroupOpts, TaskPlansById, SiblingPipeAllocs) ->
+  %% Pure-file streams are redirected natively at spawn time (bypassing Erlang entirely for
+  %% that stream's data). Sibling-pipe destinations are also connected natively.
+  %% Mixed/pure-task/exposed streams keep the default stream-to-self behavior from StartOpts
+  %% and are routed in route_native_stream/4 (for sink delivery).
+  TaskPlan = maps:get(Id, TaskPlansById, #{}),
+  TaskOpts1 = add_file_redirect_opts(TaskPlan, GroupOpts),
+  %% Add sibling pipe options for this task's outputs and inputs.
+  TaskOpts2 = add_sibling_pipe_opts(Id, TaskOpts1, SiblingPipeAllocs),
+  %% Add this task's own per-task {timeout, Ms} watchdog, if specified in its node map.
+  TaskOpts3 = add_task_timeout_opt(Node, TaskOpts2),
+  %% Add this task's own `stats` request, if specified in its node map.
+  TaskOpts = add_task_stats_opt(Node, TaskOpts3),
+  exec:run(maps:get(cmd, Node), TaskOpts).
 
 %% Add sibling pipe spawn options for task inputs and outputs.
 %% Extracts write-ends for producer destinations and read-ends for consumer sources.
