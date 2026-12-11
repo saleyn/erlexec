@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <ctype.h>
+#include <queue>
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/proc.h>
@@ -1551,6 +1552,7 @@ int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
 
     if (ci.kill_cmd_pid > 0) {
       ci.deadline.set(now, ci.kill_timeout);
+      arm_child_timer(ci.cmd_pid, ChildTimer::DEADLINE, ci.deadline);
       DEBUG(debug, "Set kill deadline for pid %d of %ds (for being killed by custom command's pid %d)",
           ci.cmd_pid, ci.kill_timeout, ci.kill_cmd_pid);
       transient_pids[ci.kill_cmd_pid] = std::make_pair(ci.cmd_pid, ci.deadline);
@@ -1575,6 +1577,7 @@ int stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify)
       DEBUG(debug, "Sent SIGTERM to %s %d (timeout=%ds)",
           spid, abs(pid), ci.kill_timeout);
       ci.deadline.set(now, ci.kill_timeout);
+      arm_child_timer(ci.cmd_pid, ChildTimer::DEADLINE, ci.deadline);
     } else if (!ci.sigkill && (n = kill_child(pid, SIGKILL, 0, false)) == 0) {
       DEBUG(debug, "Sent SIGKILL to %s %d", spid, abs(pid));
       ci.deadline.clear();
@@ -1898,6 +1901,8 @@ static bool group_has_live_members(pid_t pgid)
 }
 
 //-----------------------------------------------------------------------------
+static int fire_due_child_timers(const TimeVal& now, bool& isTerminated);
+
 int check_children(const TimeVal& now, bool& isTerminated, bool notify)
 {
   DEBUG(debug > 2, "Checking %ld running children (exited count=%ld)",
@@ -1938,6 +1943,7 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
           erl_exec_kill(-(i->second.cmd_gid), SIGTERM, SRCLOC);
           i->second.grp_clean_sigterm = true;
           i->second.grp_clean_deadline.set(now, i->second.kill_timeout);
+          arm_child_timer(it->first, ChildTimer::GROUP_POLL, now);
           DEBUG(debug, "PID %d: initiated group cleanup (gid=%d, timeout=%ds)",
                 i->second.cmd_pid, i->second.cmd_gid, i->second.kill_timeout);
           // Fall through and report the leader's exit; group cleanup continues
@@ -1994,104 +2000,7 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
     it = exited_children.erase(it);
   }
 
-  // Erase group leaders that are pending cleanup once their process group is
-  // gone. The leader has already been reaped and reported at this point
-  // (grp_clean_sigterm is only set on the exit path), so its entry has no
-  // further purpose. Group liveness is checked against the kernel rather than
-  // the <children> map: unmanaged descendants (forked by the command itself,
-  // not started via exec:run) are not tracked there (see issue #216). This must
-  // not depend on grp_clean_sigkill: members that exit on SIGTERM never trigger
-  // the SIGKILL escalation.
-  for (auto it = children.begin(); it != children.end(); ) {
-    if (it->second.grp_clean_sigterm && it->second.kill_group) {
-      // The leader's pid is also the pgid, so it cannot be reused while the
-      // group exists. Must clear errno before kill() to avoid stale values.
-      errno = 0;
-      int r = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
-      int check_errno = errno;
-      bool group_alive = r == 0 || (r == -1 && check_errno != ESRCH);
-      if (group_alive && !group_has_live_members(it->second.cmd_gid))
-        group_alive = false;
-      if (!group_alive && group_has_unreaped_child(it->second.cmd_gid))
-        group_alive = true;
-      if (r == -1 && check_errno == EPERM)
-        log_group_members(it->second.cmd_gid, "kill EPERM");
-      DEBUG(debug, "PID %d: Group liveness check: pgid=%d, kill_result=%d, errno=%d(%s), "
-                   "alive=%s, sigterm_sent=%s, sigkill_sent=%s, notify=%s",
-            it->first, it->second.cmd_gid, r, check_errno, strerror(check_errno),
-            group_alive ? "yes" : "no",
-            it->second.grp_clean_sigterm ? "yes" : "no",
-            it->second.grp_clean_sigkill ? "yes" : "no",
-            it->second.notify_grp_exit ? "yes" : "no");
-
-      // Check deadline status
-      int deadline_remaining = it->second.grp_clean_deadline.zero() ? -1 :
-                               (int)it->second.grp_clean_deadline.diff(now);
-      bool sigkill_expired_tmp = it->second.grp_clean_sigkill &&
-                                 !it->second.grp_clean_deadline.zero() &&
-                                 deadline_remaining <= 0;
-      // Also trigger notification if SIGTERM deadline expires without needing SIGKILL,
-      // but only if group_alive reports false (detection broken - can't tell if truly dead).
-      // If group_alive is true, wait for SIGKILL to report timeout properly (zombie handling).
-      bool sigterm_timeout = it->second.grp_clean_sigterm && !it->second.grp_clean_sigkill &&
-                             !it->second.grp_clean_deadline.zero() &&
-                             deadline_remaining <= 0 && !group_alive;
-      DEBUG(debug, "  → deadline_ms=%d, sigkill_expired=%s, sigterm_timeout=%s, will_send_notification=%s",
-            deadline_remaining,
-            sigkill_expired_tmp ? "yes" : "no",
-            sigterm_timeout ? "yes" : "no",
-            (!group_alive || sigkill_expired_tmp || (sigterm_timeout && it->second.notify_grp_exit)) && it->second.notify_grp_exit ? "yes" : "no");
-      // Once SIGKILL was sent and its grace period has elapsed, stop tracking
-      // the leader even if the group still exists (e.g. a member stuck in
-      // uninterruptible sleep), so that its CmdInfo cannot leak.
-      bool sigkill_expired = it->second.grp_clean_sigkill &&
-                             !it->second.grp_clean_deadline.zero() &&
-                             it->second.grp_clean_deadline.diff(now) <= 0;
-      if (!group_alive || sigkill_expired || (sigterm_timeout && it->second.notify_grp_exit)) {
-        // If SIGKILL deadline expired but group is still alive, try killing
-        // individual processes as a fallback (handles cgroup/environment issues)
-        if (sigkill_expired && group_alive) {
-          DEBUG(debug, "PID %d: Group %d still alive after SIGKILL deadline, "
-                       "killing individual processes", it->first, it->second.cmd_gid);
-          kill_group_members(it->second.cmd_gid);
-
-          // Re-check if the group is now dead after killing individual processes.
-          // Use the same rules as the probe above: EPERM counts as alive, and an
-          // unreaped zombie with a live parent keeps the group alive on macOS,
-          // where kill(-pgid, 0) reports ESRCH for it.
-          errno = 0;
-          int recheck_result = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
-          int recheck_errno = errno;
-          group_alive = recheck_result == 0 || (recheck_result == -1 && recheck_errno != ESRCH);
-          if (group_alive && !group_has_live_members(it->second.cmd_gid))
-            group_alive = false;
-          if (!group_alive && group_has_unreaped_child(it->second.cmd_gid))
-            group_alive = true;
-          DEBUG(debug, "PID %d: After individual kills, group %d alive=%s",
-                it->first, it->second.cmd_gid, group_alive ? "yes" : "no");
-          log_group_members(it->second.cmd_gid, "after individual kills");
-        }
-
-        if (it->second.notify_grp_exit) {
-          // Report timeout only if SIGKILL was sent AND group is still alive (zombie).
-          // If group appears dead (even after SIGKILL), report ok - detection may be broken.
-          // If SIGKILL was never sent (clean SIGTERM), report ok.
-          bool report_timeout = group_alive && it->second.grp_clean_sigkill;
-          if (send_group_exit_term(it->first, it->second.cmd_gid, report_timeout) < 0) {
-            isTerminated = 1;
-            return -1;
-          }
-        }
-        auto next = std::next(it);
-        erase_child(it);
-        it = next;
-        continue;
-      }
-    }
-    ++it;
-  }
-
-  return 0;
+  return fire_due_child_timers(now, isTerminated);
 }
 
 //-----------------------------------------------------------------------------
@@ -2292,6 +2201,198 @@ void check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd)
     // (grp_clean_sigterm is set on the exit path), so don't report it again on every tick.
     if (!cmd.grp_clean_sigterm)
       add_exited_child(pid, -1);
+  }
+}
+
+//-----------------------------------------------------------------------------
+// Advances group cleanup for one child whose leader has exited: checks group
+// liveness, reports the outcome, and erases the entry once it is final. Returns
+// 1 when the entry was erased, 0 while cleanup is still pending, and -1 when the
+// Erlang side is gone and the port must terminate.
+static int service_group_cleanup(const TimeVal& now, MapChildrenT::iterator& it)
+{
+  // The leader's pid is also the pgid, so it cannot be reused while the
+  // group exists. Must clear errno before kill() to avoid stale values.
+  errno = 0;
+  int r = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
+  int check_errno = errno;
+  bool group_alive = r == 0 || (r == -1 && check_errno != ESRCH);
+  if (group_alive && !group_has_live_members(it->second.cmd_gid))
+    group_alive = false;
+  if (!group_alive && group_has_unreaped_child(it->second.cmd_gid))
+    group_alive = true;
+  if (r == -1 && check_errno == EPERM)
+    log_group_members(it->second.cmd_gid, "kill EPERM");
+  DEBUG(debug, "PID %d: Group liveness check: pgid=%d, kill_result=%d, errno=%d(%s), "
+               "alive=%s, sigterm_sent=%s, sigkill_sent=%s, notify=%s",
+        it->first, it->second.cmd_gid, r, check_errno, strerror(check_errno),
+        group_alive ? "yes" : "no",
+        it->second.grp_clean_sigterm ? "yes" : "no",
+        it->second.grp_clean_sigkill ? "yes" : "no",
+        it->second.notify_grp_exit ? "yes" : "no");
+
+  // Check deadline status
+  int deadline_remaining = it->second.grp_clean_deadline.zero() ? -1 :
+                           (int)it->second.grp_clean_deadline.diff(now);
+  bool sigkill_expired_tmp = it->second.grp_clean_sigkill &&
+                             !it->second.grp_clean_deadline.zero() &&
+                             deadline_remaining <= 0;
+  // Also trigger notification if SIGTERM deadline expires without needing SIGKILL,
+  // but only if group_alive reports false (detection broken - can't tell if truly dead).
+  // If group_alive is true, wait for SIGKILL to report timeout properly (zombie handling).
+  bool sigterm_timeout = it->second.grp_clean_sigterm && !it->second.grp_clean_sigkill &&
+                         !it->second.grp_clean_deadline.zero() &&
+                         deadline_remaining <= 0 && !group_alive;
+  DEBUG(debug, "  → deadline_ms=%d, sigkill_expired=%s, sigterm_timeout=%s, will_send_notification=%s",
+        deadline_remaining,
+        sigkill_expired_tmp ? "yes" : "no",
+        sigterm_timeout ? "yes" : "no",
+        (!group_alive || sigkill_expired_tmp || (sigterm_timeout && it->second.notify_grp_exit)) && it->second.notify_grp_exit ? "yes" : "no");
+  // Once SIGKILL was sent and its grace period has elapsed, stop tracking
+  // the leader even if the group still exists (e.g. a member stuck in
+  // uninterruptible sleep), so that its CmdInfo cannot leak.
+  bool sigkill_expired = it->second.grp_clean_sigkill &&
+                         !it->second.grp_clean_deadline.zero() &&
+                         it->second.grp_clean_deadline.diff(now) <= 0;
+  if (!group_alive || sigkill_expired || (sigterm_timeout && it->second.notify_grp_exit)) {
+    // If SIGKILL deadline expired but group is still alive, try killing
+    // individual processes as a fallback (handles cgroup/environment issues)
+    if (sigkill_expired && group_alive) {
+      DEBUG(debug, "PID %d: Group %d still alive after SIGKILL deadline, "
+                   "killing individual processes", it->first, it->second.cmd_gid);
+      kill_group_members(it->second.cmd_gid);
+
+      // Re-check if the group is now dead after killing individual processes.
+      // Use the same rules as the probe above: EPERM counts as alive, and an
+      // unreaped zombie with a live parent keeps the group alive on macOS,
+      // where kill(-pgid, 0) reports ESRCH for it.
+      errno = 0;
+      int recheck_result = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
+      int recheck_errno = errno;
+      group_alive = recheck_result == 0 || (recheck_result == -1 && recheck_errno != ESRCH);
+      if (group_alive && !group_has_live_members(it->second.cmd_gid))
+        group_alive = false;
+      if (!group_alive && group_has_unreaped_child(it->second.cmd_gid))
+        group_alive = true;
+      DEBUG(debug, "PID %d: After individual kills, group %d alive=%s",
+            it->first, it->second.cmd_gid, group_alive ? "yes" : "no");
+      log_group_members(it->second.cmd_gid, "after individual kills");
+    }
+
+    if (it->second.notify_grp_exit) {
+      // Report timeout only if SIGKILL was sent AND group is still alive (zombie).
+      // If group appears dead (even after SIGKILL), report ok - detection may be broken.
+      // If SIGKILL was never sent (clean SIGTERM), report ok.
+      bool report_timeout = group_alive && it->second.grp_clean_sigkill;
+      if (send_group_exit_term(it->first, it->second.cmd_gid, report_timeout) < 0) {
+        return -1;
+      }
+    }
+    erase_child(it);
+    return 1;
+  }
+  return 0;
+}
+
+//-----------------------------------------------------------------------------
+// Timers replace the per-tick scan of every child. A timer is armed when a
+// deadline is set, and it is only a hint: when it fires, the CmdInfo field it
+// was armed for is re-checked, so a deadline that was cleared or moved later
+// makes the timer a no-op. A timer for a child that has been erased is dropped.
+struct ChildTimerEntry {
+  int64_t    due_us;
+  pid_t      pid;
+  ChildTimer kind;
+};
+
+struct ChildTimerLater {
+  bool operator()(const ChildTimerEntry& a, const ChildTimerEntry& b) const {
+    return a.due_us > b.due_us;
+  }
+};
+
+static std::priority_queue<ChildTimerEntry, std::vector<ChildTimerEntry>, ChildTimerLater>
+  g_child_timers;
+
+void arm_child_timer(pid_t pid, ChildTimer kind, const TimeVal& when)
+{
+  g_child_timers.push(ChildTimerEntry{when.microsec(), pid, kind});
+}
+
+void arm_run_deadline(pid_t pid, CmdInfo& ci)
+{
+  if (!ci.run_deadline.zero())
+    arm_child_timer(pid, ChildTimer::RUN_DEADLINE, ci.run_deadline);
+}
+
+double next_child_timer_wait(const TimeVal& now)
+{
+  if (g_child_timers.empty())
+    return -1.0;
+  return double(g_child_timers.top().due_us - now.microsec()) / 1000000.0;
+}
+
+// Runs every timer that is due. Returns -1 when the port must terminate.
+static int fire_due_child_timers(const TimeVal& now, bool& isTerminated)
+{
+  int64_t now_us = now.microsec();
+
+  while (!g_child_timers.empty() && g_child_timers.top().due_us <= now_us) {
+    ChildTimerEntry e = g_child_timers.top();
+    g_child_timers.pop();
+
+    auto it = children.find(e.pid);
+    if (it == children.end())
+      continue;
+    CmdInfo& cmd = it->second;
+
+    switch (e.kind) {
+      case ChildTimer::DEADLINE:
+        if (!cmd.deadline.zero() && cmd.deadline.diff(now) <= 0) {
+          stop_child(cmd, 0, now, false);
+          cmd.deadline.clear();
+        }
+        break;
+      case ChildTimer::RUN_DEADLINE:
+        if (!cmd.run_deadline.zero() && cmd.run_deadline.diff(now) <= 0 && !cmd.sigterm) {
+          DEBUG(debug, "Pid %d exceeded timeout, stopping", e.pid);
+          cmd.timed_out = true;
+          stop_child(cmd, 0, now, false);
+        }
+        break;
+      case ChildTimer::GROUP_POLL:
+        if (cmd.grp_clean_sigterm && cmd.kill_group) {
+          check_group_cleanup_escalation(now, e.pid, cmd);
+          int r = service_group_cleanup(now, it);
+          if (r < 0) {
+            isTerminated = true;
+            return -1;
+          }
+          // Group members that are not our children produce no SIGCHLD, so
+          // their exit is only seen by polling while cleanup is pending.
+          if (r == 0)
+            arm_child_timer(e.pid, ChildTimer::GROUP_POLL,
+                TimeVal(now, 0, CHECK_CHILDREN_INTERVAL_USEC));
+        }
+        break;
+    }
+  }
+  return 0;
+}
+
+// Checks every child once. Used only when the SIGCHLD pipe overflowed and a
+// child's exit may have been lost; otherwise SIGCHLD reports exits.
+void sweep_children(const TimeVal& now)
+{
+  std::vector<pid_t> pids;
+  pids.reserve(children.size());
+  for (const auto& it : children)
+    pids.push_back(it.first);
+
+  for (pid_t pid : pids) {
+    auto it = children.find(pid);
+    if (it != children.end())
+      check_child(now, pid, it->second);
   }
 }
 

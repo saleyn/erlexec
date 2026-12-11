@@ -109,6 +109,7 @@ bool  ei::pipe_valid      = true;
 int   ei::max_fds;
 int   ei::dev_null;
 int   ei::sigchld_pipe[2] = { -1, -1 };  // Pipe for delivering sig child details
+volatile sig_atomic_t ei::g_sigchld_lost = 0; // Set when gotsigchild() could not queue a signal
 static bool finalize_group_isolated = false;
 
 static int run_as_euid    = std::numeric_limits<int>::max();
@@ -302,25 +303,26 @@ int main(int argc, char* argv[])
   sigemptyset(&sigchld_mask);
   sigaddset(&sigchld_mask, SIGCHLD);
 
-  // Time of the last check_children() run. The loop below services deadlines at
-  // least every CHECK_CHILDREN_INTERVAL_USEC, not only when wait_for_event()
-  // times out: a child that writes to its stdout faster than that timeout keeps
-  // wait_for_event() returning with data, which otherwise starves SIGKILL
-  // escalation and group_exit notification (issue #218).
-  TimeVal last_check(TimeVal::NOW);
-
   // Main processing loop
   while (!terminated) {
 
     double  wakeup = SLEEP_TIMEOUT_SEC;
     TimeVal now(TimeVal::NOW);
 
-    if (now.diff_microsec(last_check) >= CHECK_CHILDREN_INTERVAL_USEC) {
-      last_check = now;
-      if (check_children(now, terminated, pipe_valid) < 0) {
-        terminated = true;
-        break;
-      }
+    // Child exits arrive on sigchld_pipe, and deadlines are child timers, so
+    // children are not polled on every pass. Only a lost SIGCHLD needs a full
+    // check of all children.
+    if (g_sigchld_lost) {
+      g_sigchld_lost = 0;
+      sweep_children(now);
+    }
+
+    // Deliver exits and fire due timers. This runs on every pass, so a deadline
+    // is honored even when a child's stdout keeps wait_for_event() returning
+    // (issue #218).
+    if (check_children(now, terminated, pipe_valid) < 0) {
+      terminated = true;
+      break;
     }
 
     fdhandler.clear();
@@ -328,26 +330,13 @@ int main(int argc, char* argv[])
     fdhandler.append_read_fd(sigchld_pipe[0], FdType::SIGCHILD);   // pipe for delivering SIGCHLD signals
     // Set up all stdout/stderr input streams that we need to monitor and
     // redirect to Erlang
-    for (auto &it: children) {
+    for (auto &it: children)
       it.second.include_stream_fd(fdhandler);
-      if (!it.second.deadline.zero())
-        wakeup = std::max(0.1, std::min(wakeup, it.second.deadline.diff(now)));
-      // Fold the {timeout, Ms} watchdog deadline into the wakeup calculation
-      // too, or a process could run up to SLEEP_TIMEOUT_SEC past its deadline
-      // before check_child() gets a chance to notice and stop it.
-      if (!it.second.run_deadline.zero())
-        wakeup = std::max(0.1, std::min(wakeup, it.second.run_deadline.diff(now)));
-      // Likewise, wake up in time to escalate a pending group cleanup to
-      // SIGKILL, and then again once the post-SIGKILL grace period expires so
-      // the leader entry gets erased.
-      if (it.second.grp_clean_sigterm && !it.second.grp_clean_deadline.zero())
-        wakeup = std::max(0.1, std::min(wakeup, it.second.grp_clean_deadline.diff(now)));
-      // With notify_group_exit, poll until the group is empty. A member that
-      // exits on SIGTERM produces no SIGCHLD for this process, so the outcome
-      // would otherwise wait for the deadline.
-      if (it.second.grp_clean_sigterm && it.second.notify_grp_exit)
-        wakeup = std::max(0.1, std::min(wakeup, 0.1));
-    }
+
+    // Sleep until the next child timer (deadline, run timeout, or group poll).
+    double timer_wait = next_child_timer_wait(now);
+    if (timer_wait >= 0)
+      wakeup = std::max(0.1, std::min(wakeup, timer_wait));
 
     if (terminated || wakeup < 0) break;
 
@@ -512,6 +501,7 @@ bool process_command(bool is_err)
                               po.kill_timeout()));
       // Report the group outcome for a managed kill_group process (issue #218).
       managed.first->second.notify_grp_exit = po.notify_group_exit();
+      arm_run_deadline(realpid, managed.first->second);
       sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
 
       // Set nice priority for managed process if option is present
@@ -565,7 +555,7 @@ bool process_command(bool is_err)
                     getpgid(pid);
         // Block SIGCHLD during children map modification to prevent race conditions
         sigprocmask(SIG_BLOCK, &sigchld_mask, NULL);
-        children.emplace(pid, CmdInfo(po.cmd(), po.kill_cmd(), pid,
+        auto child = children.emplace(pid, CmdInfo(po.cmd(), po.kill_cmd(), pid,
                               gid,
                               po.success_exit_code(), false,
                               po.stream_fd(STDIN_FILENO),
@@ -582,6 +572,7 @@ bool process_command(bool is_err)
                               po.timeout_ms(),
                               po.want_stats(),
                               po.notify_group_exit() && !join_failed));
+        arm_run_deadline(pid, child.first->second);
         sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
         send_pid(transId, pid, join_failed);
       }
@@ -1066,6 +1057,10 @@ int finalize()
       // Report the exits and escalate group cleanup now, so that the wait ends as soon as
       // the last child is gone instead of running until the whole deadline.
       TimeVal reaped(TimeVal::NOW);
+      if (g_sigchld_lost) {
+        g_sigchld_lost = 0;
+        sweep_children(reaped);
+      }
       bool term = false;
       check_children(reaped, term, pipe_valid);
       if (children.empty())

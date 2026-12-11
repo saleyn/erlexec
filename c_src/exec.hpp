@@ -697,6 +697,13 @@ pid_t   start_child(CmdOptions& op, std::string& err, bool* group_joined = nullp
 int     kill_child(pid_t pid, int sig, int transId, bool notify=true);
 int     check_children(const TimeVal& now, bool& isTerminated, bool notify = true);
 void    check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd);
+void    sweep_children(const TimeVal& now);
+
+// Child timers (deadlines, run timeout, group-cleanup polling). See exec_impl.cpp.
+enum class ChildTimer { DEADLINE, RUN_DEADLINE, GROUP_POLL };
+void    arm_child_timer(pid_t pid, ChildTimer kind, const TimeVal& when);
+void    arm_run_deadline(pid_t pid, CmdInfo& ci);
+double  next_child_timer_wait(const TimeVal& now);   // seconds to the next timer, or -1
 void    close_stdin(CmdInfo& ci);
 void    stop_child(pid_t pid, int transId, const TimeVal& now);
 int     stop_child(CmdInfo& ci, int transId, const TimeVal& now, bool notify = true);
@@ -718,6 +725,10 @@ inline void add_exited_child(pid_t pid, exit_status_t status) {
   // with given key was already present in the map
   exited_children.insert(std::make_pair(pid, status));
 }
+
+// Set by gotsigchild() when a SIGCHLD could not be queued on sigchld_pipe. The
+// event loop then checks every child once, since that exit has no other signal.
+extern volatile sig_atomic_t g_sigchld_lost;
 
 // This function is now integrated into gotsigchild() for better error handling
 // and async-signal-safety. The old write_sigchld() function had race conditions.
@@ -748,11 +759,13 @@ inline void gotsigchild(int signal, siginfo_t* si, void* /*context*/)
       if (errno == EINTR) {
         continue; // Retry on interrupt
       } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
-        // Pipe buffer full - signal will be lost but we can't block in signal handler
-        // This is logged later in the main thread when pipe is readable
+        // Pipe buffer full - we can't block in a signal handler, so note the loss
+        // for the event loop, which then checks all children.
+        g_sigchld_lost = 1;
         break;
       } else {
-        // Other errors (EPIPE, etc.) - pipe is broken, can't recover in signal handler
+        // Other errors (EPIPE, etc.) - pipe is broken, so note the loss as above.
+        g_sigchld_lost = 1;
         break;
       }
     }
