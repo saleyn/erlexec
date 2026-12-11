@@ -57,6 +57,8 @@ graph_test_() ->
                      {timeout, 10, ?_test(test_run_graph_level_timeout_kills_all())}},
                  {"graph-level timeout does not fire when graph finishes in time",
                      ?_test(test_run_graph_level_timeout_no_premature_fire())},
+                 {"graph worker ignores unexpected messages",
+                     {timeout, 20, ?_test(test_run_graph_ignores_unexpected_message())}},
                  {"async graph start failure returns error instead of hanging",
                      {timeout, 10, ?_test(test_run_graph_async_start_failure_returns_error())}},
                  {"stats + task_monitor together do not crash the graph worker (regression)",
@@ -537,6 +539,20 @@ test_run_graph_level_timeout_kills_all() ->
     Elapsed = erlang:monotonic_time(millisecond) - T0,
     ?assert(Elapsed < 2000, {graph_timeout_did_not_fire_promptly, Elapsed}),
     ?assertMatch({error, [{timeout, graph} | _]}, R).
+
+%% Regression: native_loop_dispatch/2 had no catch-all clause, so any message the
+%% graph worker did not expect (for example one sent by a user process) crashed the
+%% worker with case_clause. The worker must ignore it and finish the graph.
+test_run_graph_ignores_unexpected_message() ->
+    Graph = [#{id => a, cmd => "sleep 0.5"}],
+    {ok, Worker, GraphOsPid} = exec:run_graph(Graph, [monitor]),
+    Worker ! {unexpected, message},
+    receive
+        {'DOWN', GraphOsPid, process, _, Reason} ->
+            ?assertEqual(normal, Reason)
+    after 10000 ->
+        erlang:error(graph_did_not_finish)
+    end.
 
 %% A graph-level timeout generous enough to cover the graph's actual run time must
 %% not fire -- the graph should complete normally.

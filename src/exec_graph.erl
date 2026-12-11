@@ -451,6 +451,10 @@ native_loop_dispatch(Msg, State0) ->
     {'DOWN', OsPid, {exit_status, Status}} when is_integer(OsPid) ->
       handle_native_down(OsPid, {exit_status, Status}, State0);
     {'DOWN', _Ref, process, _Pid, _Reason} ->
+      State0;
+    %% Anything else is not from a task of this graph. Ignore it rather than
+    %% crashing the worker (and leaving the graph's result undelivered).
+    _Other ->
       State0
   end.
 
