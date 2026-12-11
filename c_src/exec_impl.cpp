@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <ctype.h>
+#include <algorithm>
 #include <queue>
 #include <unordered_map>
 #include <sys/uio.h>
@@ -2625,13 +2626,20 @@ void check_child_exit(pid_t pid)
 //-----------------------------------------------------------------------------
 int send_pid_list(int transId, const MapChildrenT& _children)
 {
-  // Reply: {TransId, [OsPid::integer()]}
+  // Reply: {TransId, [OsPid::integer()]}, in ascending order: the map is
+  // unordered, and which_children() has always returned a sorted list.
+  std::vector<pid_t> pids;
+  pids.reserve(_children.size());
+  for (const auto& it : _children)
+    pids.push_back(it.first);
+  std::sort(pids.begin(), pids.end());
+
   eis.reset();
   eis.encodeTupleSize(2);
   eis.encode(transId);
-  eis.encodeListSize(_children.size());
-  for(const auto& it: _children)
-    eis.encode(it.first);
+  eis.encodeListSize(int(pids.size()));
+  for (pid_t pid : pids)
+    eis.encode(pid);
   eis.encodeListEnd();
   return eis.write();
 }

@@ -173,7 +173,7 @@ typedef pid_t kill_cmd_pid_t;
 typedef std::list<std::string>                  CmdArgsList;
 typedef std::pair<pid_t, exit_status_t>         PidStatusT;
 typedef std::pair<pid_t, CmdInfo>               PidInfoT;
-typedef std::map <pid_t, CmdInfo>               MapChildrenT;
+typedef std::unordered_map<pid_t, CmdInfo>      MapChildrenT;
 typedef std::pair<kill_cmd_pid_t, pid_t>        KillPidStatusT;
 typedef std::pair<pid_t, ei::TimeVal>           KillPidInfoT;
 typedef std::map <kill_cmd_pid_t, KillPidInfoT> MapKillPidT;
