@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <ctype.h>
 #include <queue>
+#include <unordered_map>
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/proc.h>
@@ -56,82 +57,144 @@ int ptsname_r(int fd, char* buf, size_t buflen) {
 //-----------------------------------------------------------------------------
 static bool fanout_backlogged(const std::vector<int>& fds);
 
-#if !FD_HANDLER_INDEXED
-void CmdInfo::include_stream_fd(FdHandler &fdhandler)
+//-----------------------------------------------------------------------------
+// Event registrations. g_event_fds holds the fds the loop waits on. A child's
+// stdin, stdout and stderr are in it only while they need service, and they
+// are added and removed as their state changes. Nothing is rebuilt per pass.
+//-----------------------------------------------------------------------------
+FdHandler                     g_event_fds;
+static std::unordered_map<int, pid_t> g_fd_owner;  // registered child fd -> its pid
+static std::set<pid_t>        g_sync_pending;      // children whose registrations may be stale
+
+void mark_child_sync(pid_t pid)
 {
-  for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {
-    if (stream_fd[i] < 0 || (i == STDIN_FILENO && stdin_wr_pos <= 0 && stdin_queue.empty()))
-      continue;
-    // Backpressure: leave this output unread while a destination is backed up.
-    if (i != STDIN_FILENO && fanout_backlogged(fanout_fds[i]))
-      continue;
+  g_sync_pending.insert(pid);
+}
 
-    DEBUG(debug > 2, "Pid %d adding %s available notification (fd=%d, pos=%d)",
-        cmd_pid, stream_name(i), stream_fd[i], i==STDIN_FILENO ? stdin_wr_pos : -1);
+void sync_marked_children()
+{
+  if (g_sync_pending.empty())
+    return;
 
-    if (i==STDIN_FILENO)
-      fdhandler.append_write_fd(stream_fd[i]);
-    else
-      fdhandler.append_read_fd(stream_fd[i]);
+  std::vector<pid_t> pids(g_sync_pending.begin(), g_sync_pending.end());
+  g_sync_pending.clear();
+  for (pid_t pid : pids) {
+    auto it = children.find(pid);
+    if (it != children.end())
+      it->second.sync_watches();
   }
 }
 
-void CmdInfo::process_stream_data(FdHandler &fdhandler)
+// Makes g_event_fds match this child's stream state.
+void CmdInfo::sync_watches()
 {
-  for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {
-    int fd  = stream_fd[i];
+  // stdin is watched for writing while input is queued. stdout and stderr are
+  // watched for reading unless a fanout destination is backed up, which is the
+  // backpressure path.
+  std::vector<std::pair<int,int>> want;
+  for (int i = STDIN_FILENO; i <= STDERR_FILENO; i++) {
+    int fd = stream_fd[i];
+    if (fd < 0)
+      continue;
 
-    if (fd < 0) continue;
+    int ev = 0;
+    if (i == STDIN_FILENO) {
+      if (stdin_wr_pos > 0 || !stdin_queue.empty())
+        ev = WATCH_WRITE;
+    } else if (!fanout_backlogged(fanout_fds[i])) {
+      ev = WATCH_READ;
+    }
+    if (ev == 0)
+      continue;
 
-    if ((i == STDIN_FILENO) && fdhandler.is_writable(fd)) {
-      process_pid_input(*this);
-    } else if ((i != STDIN_FILENO) && fdhandler.is_readable(FdType::CHILD_PROC, fd)) {
+    // In pty mode the stdin, stdout and stderr slots can share one fd.
+    bool merged = false;
+    for (auto& w : want)
+      if (w.first == fd) {
+        w.second |= ev;
+        merged = true;
+      }
+    if (!merged)
+      want.emplace_back(fd, ev);
+  }
+
+  // Drop registrations this child no longer needs.
+  for (auto it = m_watched.begin(); it != m_watched.end(); ) {
+    bool still_wanted = false;
+    for (const auto& w : want)
+      if (w.first == it->first) {
+        still_wanted = true;
+        break;
+      }
+    if (still_wanted) {
+      ++it;
+      continue;
+    }
+    g_event_fds.unwatch(it->first);
+    g_fd_owner.erase(it->first);
+    it = m_watched.erase(it);
+  }
+
+  // Add the new registrations and change the ones whose interest differs.
+  for (const auto& w : want) {
+    auto it = m_watched.begin();
+    while (it != m_watched.end() && it->first != w.first)
+      ++it;
+    if (it != m_watched.end() && it->second == w.second)
+      continue;
+
+    DEBUG(debug > 2, "Pid %d watching fd=%d (events=%d)", cmd_pid, w.first, w.second);
+    g_event_fds.watch(w.first, w.second);
+    g_fd_owner[w.first] = cmd_pid;
+    if (it != m_watched.end())
+      it->second = w.second;
+    else
+      m_watched.push_back(w);
+  }
+}
+
+// Removes fd from g_event_fds. Call before closing a stream fd, so the loop
+// never waits on a closed descriptor.
+void CmdInfo::forget_watch(int fd)
+{
+  for (auto it = m_watched.begin(); it != m_watched.end(); ) {
+    if (it->first != fd) {
+      ++it;
+      continue;
+    }
+    g_event_fds.unwatch(fd);
+    auto owner = g_fd_owner.find(fd);
+    if (owner != g_fd_owner.end() && owner->second == cmd_pid)
+      g_fd_owner.erase(owner);
+    it = m_watched.erase(it);
+  }
+}
+
+void CmdInfo::unwatch_all()
+{
+  for (const auto& w : m_watched) {
+    g_event_fds.unwatch(w.first);
+    auto owner = g_fd_owner.find(w.first);
+    if (owner != g_fd_owner.end() && owner->second == cmd_pid)
+      g_fd_owner.erase(owner);
+  }
+  m_watched.clear();
+}
+
+// Handles the stream fd that the loop reported ready for this child.
+void CmdInfo::process_stream_fd(int fd)
+{
+  for (int i = STDIN_FILENO; i <= STDERR_FILENO; i++) {
+    if (stream_fd[i] != fd)
+      continue;
+    if (i == STDIN_FILENO) {
+      if (g_event_fds.is_writable(fd))
+        process_pid_input(*this);
+    } else if (g_event_fds.is_readable(fd)) {
       process_pid_output(*this, i);
     }
   }
 }
-#endif /* !FD_HANDLER_INDEXED */
-
-#if FD_HANDLER_INDEXED
-void CmdInfo::include_stream_fd(FdHandler &fdhandler)
-{
-  for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {
-    poll_fd_idx[i] = -1;
-
-    if (stream_fd[i] < 0 || (i == STDIN_FILENO && stdin_wr_pos <= 0 && stdin_queue.empty()))
-      continue;
-
-    // Backpressure: leave this output unread while a destination is backed up.
-    if (i != STDIN_FILENO && fanout_backlogged(fanout_fds[i]))
-      continue;
-
-    DEBUG(debug > 2, "Pid %d adding %s available notification (fd=%d, pos=%d)",
-        cmd_pid, stream_name(i), stream_fd[i], i==STDIN_FILENO ? stdin_wr_pos : -1);
-
-    if (i==STDIN_FILENO)
-      fdhandler.append_write_fd(stream_fd[i]);
-    else
-      fdhandler.append_read_fd(stream_fd[i]);
-
-    poll_fd_idx[i] = fdhandler.size()-1;
-  }
-}
-
-void CmdInfo::process_stream_data(FdHandler& fdhandler)
-{
-  for (int  i = STDIN_FILENO; i <= STDERR_FILENO; i++) {
-    int idx = poll_fd_idx[i];
-    if (idx < 0)
-      continue;
-    assert(idx < int(fdhandler.size()));
-    if ((i == STDIN_FILENO) && fdhandler.is_writable(idx)) {
-      process_pid_input(*this);
-    } else if ((i != STDIN_FILENO) && fdhandler.is_readable(FdType::CHILD_PROC, idx)) {
-      process_pid_output(*this, i);
-    }
-  }
-}
-#endif
 
 //-----------------------------------------------------------------------------
 std::string fd_type(int tp) {
@@ -587,6 +650,7 @@ bool process_pid_input(CmdInfo& ci)
 struct FanoutQueue {
   std::string data;     // Queued bytes; data[pos..] has not been written yet
   size_t      pos = 0;
+  pid_t       owner = 0; // Child whose output this queue backs up
 };
 
 static std::map<int, FanoutQueue> g_fanout_backlog;
@@ -595,7 +659,7 @@ static const size_t                FANOUT_HIGH_WATER = 1024 * 1024;
 
 // Writes buf to a fanout fd without blocking. Bytes the fd does not accept are
 // queued behind any data already queued for it, which keeps the order.
-static void fanout_write(int fd, const char* buf, size_t n)
+static void fanout_write(int fd, const char* buf, size_t n, pid_t owner)
 {
   auto it = g_fanout_backlog.find(fd);
   if (it == g_fanout_backlog.end()) {
@@ -616,6 +680,8 @@ static void fanout_write(int fd, const char* buf, size_t n)
     if (n == 0)
       return;
     it = g_fanout_backlog.emplace(fd, FanoutQueue()).first;
+    it->second.owner = owner;
+    g_event_fds.watch(fd, WATCH_WRITE);
   }
   it->second.data.append(buf, n);
 }
@@ -644,7 +710,10 @@ static void fanout_flush(int fd)
     q.pos += static_cast<size_t>(w);
   }
 
+  pid_t owner = q.owner;
   g_fanout_backlog.erase(it);
+  g_event_fds.unwatch(fd);
+  mark_child_sync(owner);
   if (g_fanout_closing.erase(fd) > 0) {
     int f = fd;
     close_fd_if_open(f);
@@ -664,23 +733,22 @@ static bool fanout_backlogged(const std::vector<int>& fds)
   return false;
 }
 
-// Adds every fd with queued output to the poll set, so the loop wakes up when it
-// becomes writable.
-void fanout_register_writes(FdHandler& fdhandler)
+// Handles an fd that the loop reported ready. A fanout destination is flushed.
+// Any other fd is passed to the child that owns it.
+void dispatch_ready_fd(int fd)
 {
-  for (const auto& entry : g_fanout_backlog)
-    fdhandler.append_write_fd(entry.first);
-}
-
-// Attempts to drain every fanout queue. Called after each wait for events.
-void fanout_flush_all()
-{
-  std::vector<int> fds;
-  fds.reserve(g_fanout_backlog.size());
-  for (const auto& entry : g_fanout_backlog)
-    fds.push_back(entry.first);
-  for (int fd : fds)
+  if (g_fanout_backlog.count(fd) > 0) {
     fanout_flush(fd);
+    return;
+  }
+  auto owner = g_fd_owner.find(fd);
+  if (owner == g_fd_owner.end())
+    return;
+  auto it = children.find(owner->second);
+  if (it == children.end())
+    return;
+  it->second.process_stream_fd(fd);
+  mark_child_sync(it->first);
 }
 
 //-----------------------------------------------------------------------------
@@ -719,7 +787,7 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
         if (!ci.fanout_fds[stream_id].empty())
           for (int dest_fd : ci.fanout_fds[stream_id]) {
             if (dest_fd < 0) continue;
-            fanout_write(dest_fd, buf, static_cast<size_t>(n));
+            fanout_write(dest_fd, buf, static_cast<size_t>(n), ci.cmd_pid);
           }
 
         if (n < (int)sizeof(buf))
@@ -728,6 +796,7 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
         break;
       else if (n <= 0) {
         int fdc = fd;
+        ci.forget_watch(fd);
         close(fd);
         fd = REDIRECT_CLOSE;
         DEBUG(debug, "Eof reading pid %d's %s, closing fd=%d (%d)",
@@ -1668,6 +1737,7 @@ void close_stdin(CmdInfo& ci)
       ci.cmd_pid, fd, strerror(errno));
   ci.stdin_wr_pos = 0;
   const int closed_fd = fd;
+  ci.forget_watch(fd);
   close_fd_if_open(fd);
   fd = REDIRECT_CLOSE;
   // In pty mode stdout and stderr share this master fd. Invalidate their slots
@@ -1682,6 +1752,7 @@ void close_stdin(CmdInfo& ci)
 //-----------------------------------------------------------------------------
 void erase_child(MapChildrenT::iterator& it)
 {
+  it->second.unwatch_all();
   // Use safe close to prevent double-close vulnerabilities
   for (int i=STDIN_FILENO; i<=STDERR_FILENO; i++) {
     if (it->second.stream_fd[i] >= 0) {

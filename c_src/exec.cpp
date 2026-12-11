@@ -185,7 +185,6 @@ static void usage(char* progname) {
 
 int main(int argc, char* argv[])
 {
-  FdHandler fdhandler;
   struct sigaction sact, sterm;
   int    userid         = 0;
   bool   use_alt_fds    = false;
@@ -303,6 +302,11 @@ int main(int argc, char* argv[])
   sigemptyset(&sigchld_mask);
   sigaddset(&sigchld_mask, SIGCHLD);
 
+  // The command pipe and SIGCHLD stay registered for the whole run. Child streams
+  // are registered and unregistered as their state changes.
+  g_event_fds.watch(eis.read_handle(), WATCH_READ | WATCH_ERROR);
+  g_event_fds.watch(sigchld_pipe[0], WATCH_READ);
+
   // Main processing loop
   while (!terminated) {
 
@@ -325,13 +329,8 @@ int main(int argc, char* argv[])
       break;
     }
 
-    fdhandler.clear();
-    fdhandler.append_read_fd(eis.read_handle(), FdType::COMMAND);  // Erlang communication pipe
-    fdhandler.append_read_fd(sigchld_pipe[0], FdType::SIGCHILD);   // pipe for delivering SIGCHLD signals
-    // Set up all stdout/stderr input streams that we need to monitor and
-    // redirect to Erlang
-    for (auto &it: children)
-      it.second.include_stream_fd(fdhandler);
+    // Apply stream changes made since the last pass (spawns, stdin, EOF, fanout).
+    sync_marked_children();
 
     // Sleep until the next child timer (deadline, run timeout, or group poll).
     double timer_wait = next_child_timer_wait(now);
@@ -348,17 +347,11 @@ int main(int argc, char* argv[])
     if (usec_frac < 0.0) usec_frac = 0.0;
     ei::TimeVal timeout(secs, int(usec_frac));
 
-    // Fanout destinations with queued output: wake up when they become writable.
-    fanout_register_writes(fdhandler);
-
     DEBUG(debug > 2, "Selecting fds=%d (sleep=%dms)\r\n",
-          int(fdhandler.size()),
+          int(g_event_fds.size()),
           int(timeout.millisec()));
-    int cnt = fdhandler.wait_for_event(timeout);
-    // Save errno before fanout_flush_all(): its write() to a full pipe sets
-    // EAGAIN, which would hide an EINTR from the wait and end the port.
+    int cnt = g_event_fds.wait_for_event(timeout);
     int wait_errno = errno;
-    fanout_flush_all();
     int interrupted = (cnt < 0 && wait_errno == EINTR);
     // Note that the process will not be interrupted while outside of pselectx()
 
@@ -386,7 +379,7 @@ int main(int argc, char* argv[])
     auto is_err = false;
 
     // Check for SIGCHLD
-    if (fdhandler.is_readable(FdType::SIGCHILD)) {
+    if (g_event_fds.is_readable(sigchld_pipe[0])) {
       if (!process_sigchld())
         break;
       now.now();
@@ -396,15 +389,18 @@ int main(int argc, char* argv[])
       }
     }
     // Check for command from Erlang or hangup
-    else if (fdhandler.is_readable(FdType::COMMAND) || (is_err = fdhandler.is_error(FdType::COMMAND)))
+    else if (g_event_fds.is_readable(eis.read_handle()) ||
+             (is_err = g_event_fds.is_error(eis.read_handle())))
     {
       // Read from input stream a command sent by Erlang
       if (!process_command(is_err))
         break;
     } else {
-      // Check if any stdout/stderr streams have data
-      for(auto &it: children)
-        it.second.process_stream_data(fdhandler);
+      // Serve the child streams the wait reported, and only those
+      std::vector<int> ready;
+      g_event_fds.ready_fds(ready);
+      for (int fd : ready)
+        dispatch_ready_fd(fd);
     }
   }
 
@@ -502,6 +498,7 @@ bool process_command(bool is_err)
       // Report the group outcome for a managed kill_group process (issue #218).
       managed.first->second.notify_grp_exit = po.notify_group_exit();
       arm_run_deadline(realpid, managed.first->second);
+      mark_child_sync(realpid);
       sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
 
       // Set nice priority for managed process if option is present
@@ -573,6 +570,7 @@ bool process_command(bool is_err)
                               po.want_stats(),
                               po.notify_group_exit() && !join_failed));
         arm_run_deadline(pid, child.first->second);
+        mark_child_sync(pid);
         sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
         send_pid(transId, pid, join_failed);
       }
@@ -712,6 +710,7 @@ bool process_command(bool is_err)
       if (eof) {
         it->second.eof_arrived = true;
         process_pid_input(it->second);
+        mark_child_sync(it->first);
         break;
       }
 
@@ -722,6 +721,7 @@ bool process_command(bool is_err)
 
       it->second.stdin_queue.push_front(data);
       process_pid_input(it->second);
+      mark_child_sync(it->first);
       break;
     }
     case DEBUG: {
@@ -1028,6 +1028,7 @@ int finalize()
       break;
 
     FdHandler fdhandler;
+    fdhandler.watch(sigchld_pipe[0], WATCH_READ | WATCH_ERROR);
 
     while (true) {
       TimeVal timeout(TimeVal::NOW);
@@ -1036,8 +1037,6 @@ int finalize()
 
       int cnt;
 
-      fdhandler.clear();
-      fdhandler.append_read_fd(sigchld_pipe[0], FdType::SIGCHILD, true);
       auto ts = deadline - timeout;
       // Wake at least every CHECK_CHILDREN_INTERVAL_USEC: a group member that is
       // not our child produces no SIGCHLD, so only check_children() notices
@@ -1050,7 +1049,7 @@ int finalize()
         DEBUG(true, "Error in finalizing pselect(2): %s", strerror(errno));
         break;
       }
-      if (cnt && fdhandler.is_readable(FdType::SIGCHILD))
+      if (cnt && fdhandler.is_readable(sigchld_pipe[0]))
         if (!process_sigchld())
           break;
 

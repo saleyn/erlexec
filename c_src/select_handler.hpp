@@ -8,73 +8,76 @@ Date:   2020-01-06
 */
 #pragma once
 
+#include <set>
+#include <vector>
+
 #include "ei++.hpp"
 
+// select(2) sets that persist across event-loop passes. The master sets are
+// updated by watch() and unwatch(). Each wait copies them, since select(2)
+// overwrites its arguments with the ready descriptors.
 struct SelectHandler {
-  SelectHandler() : maxfd{0}, command_fd{-1}, sigchild_fd{-1} {
-    FD_ZERO(&writefds);
-    FD_ZERO(&readfds);
-    FD_ZERO(&errfds);
+  SelectHandler() : m_maxfd{0} {
+    FD_ZERO(&m_readfds);
+    FD_ZERO(&m_writefds);
+    FD_ZERO(&m_errfds);
+    FD_ZERO(&m_ready_readfds);
+    FD_ZERO(&m_ready_writefds);
+    FD_ZERO(&m_ready_errfds);
   }
 
-  void clear() { new (this) SelectHandler(); }
-
-  void append_read_fd(int fd, FdType type = FdType::CHILD_PROC, bool _error = false) {
-    FD_SET(fd, &readfds);
-    if (fd > maxfd)
-      maxfd = fd;
-    switch (type) {
-      case FdType::COMMAND:
-        FD_SET(fd, &errfds);
-        command_fd = fd;
-        break;
-      case FdType::SIGCHILD:
-        sigchild_fd = fd;
-        break;
-      case FdType::CHILD_PROC:
-        break;
-    }
+  void watch(int fd, int events) {
+    set_bit(&m_readfds,  fd, (events & WATCH_READ)  != 0);
+    set_bit(&m_writefds, fd, (events & WATCH_WRITE) != 0);
+    set_bit(&m_errfds,   fd, (events & WATCH_ERROR) != 0);
+    m_fds.insert(fd);
+    if (fd > m_maxfd)
+      m_maxfd = fd;
   }
 
-  void append_write_fd(int fd) {
-    FD_SET(fd, &writefds);
-    if (fd > maxfd)
-      maxfd = fd;
+  void unwatch(int fd) {
+    FD_CLR(fd, &m_readfds);
+    FD_CLR(fd, &m_writefds);
+    FD_CLR(fd, &m_errfds);
+    m_fds.erase(fd);
   }
 
-  int wait_for_event(ei::TimeVal &timeout) {
-    return select(maxfd+1, &readfds, &writefds, &errfds, &timeout);
+  bool watching(int fd) const { return m_fds.count(fd) > 0; }
+  size_t size() const { return m_fds.size(); }
+
+  int wait_for_event(const ei::TimeVal& timeout) {
+    m_ready_readfds  = m_readfds;
+    m_ready_writefds = m_writefds;
+    m_ready_errfds   = m_errfds;
+    ei::TimeVal tv(timeout);
+    return select(m_maxfd + 1, &m_ready_readfds, &m_ready_writefds,
+                  &m_ready_errfds, &tv.timeval());
   }
 
-  bool is_readable(FdType type, int fd = -1) {
-    switch (type) {
-      case FdType::CHILD_PROC: return is_readable(fd);
-      case FdType::COMMAND:    return is_readable(command_fd);
-      case FdType::SIGCHILD:   return is_readable(sigchild_fd);
-      default:                 return false;
-    }
+  // Descriptors reported by the last wait_for_event().
+  void ready_fds(std::vector<int>& out) const {
+    out.clear();
+    for (int fd : m_fds)
+      if (is_readable(fd) || is_writable(fd) || is_error(fd))
+        out.push_back(fd);
   }
 
-  bool is_error(FdType type, int fd = -1) {
-    switch (type) {
-      case FdType::CHILD_PROC: return is_error(fd);
-      case FdType::COMMAND:    return is_error(command_fd);
-      case FdType::SIGCHILD:   return is_error(sigchild_fd);
-      default:                 return false;
-    }
-  }
-
-  bool is_readable(int fd) { return fd >= 0 && FD_ISSET(fd, &readfds);  }
-  bool is_writable(int fd) { return fd >= 0 && FD_ISSET(fd, &writefds); }
-  bool is_error   (int fd) { return fd >= 0 && FD_ISSET(fd, &errfds);   }
-
-  int  size() const { return maxfd; }
+  bool is_readable(int fd) const { return fd >= 0 && FD_ISSET(fd, &m_ready_readfds); }
+  bool is_writable(int fd) const { return fd >= 0 && FD_ISSET(fd, &m_ready_writefds); }
+  bool is_error(int fd)    const { return fd >= 0 && FD_ISSET(fd, &m_ready_errfds); }
 
 private:
-  fd_set readfds, writefds, errfds;
-  int maxfd;
-  int command_fd;
-  int sigchild_fd;
+  static void set_bit(fd_set* set, int fd, bool on) {
+    if (on)
+      FD_SET(fd, set);
+    else
+      FD_CLR(fd, set);
+  }
+
+  fd_set m_readfds, m_writefds, m_errfds;
+  fd_set m_ready_readfds, m_ready_writefds, m_ready_errfds;
+  int    m_maxfd;
+  std::set<int> m_fds;
 };
 
 using FdHandler = SelectHandler;

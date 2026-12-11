@@ -13,88 +13,89 @@ Date:   2020-01-06
 #else
 // Windows doesn't have poll.h; provide a minimal stub for compilation
 // The actual implementation will need to use select() or WSAPoll() on Windows
-#define POLLIN  1
-#define POLLOUT 2
-#define POLLERR 4
+#define POLLIN    1
+#define POLLOUT   2
+#define POLLERR   4
+#define POLLHUP   8
+#define POLLNVAL 16
 struct pollfd {
   int fd;
   short events;
   short revents;
 };
 #endif
+#include <unordered_map>
 #include <vector>
 
 #include "ei++.hpp"
 
+// poll(2) set that persists across event-loop passes. watch() adds a descriptor
+// or changes its interest; unwatch() removes it. Nothing is rebuilt per pass.
+//
+// A removed descriptor is swapped with the last entry, so both operations are
+// O(1). The caller must unwatch() a descriptor before closing it: poll(2)
+// reports POLLNVAL for a closed fd, and that would wake the loop forever.
 struct PollHandler {
-  PollHandler() : command_index{-1}, sigchild_index{-1} {}
+  PollHandler() {}
 
-  void append_read_fd(int fd, FdType type = FdType::CHILD_PROC, bool error = false) {
-    fds.push_back(pollfd{fd, (short) (error ? (POLLIN | POLLERR) : POLLIN), 0});
-    switch (type) {
-      case FdType::COMMAND:
-        command_index = fds.size() - 1;
-        break;
-      case FdType::SIGCHILD:
-        sigchild_index = fds.size() - 1;
-        break;
-      case FdType::CHILD_PROC:
-        break;
+  void watch(int fd, int events) {
+    short ev = static_cast<short>(
+        ((events & WATCH_READ)  ? POLLIN  : 0) |
+        ((events & WATCH_WRITE) ? POLLOUT : 0));
+
+    auto it = m_slot.find(fd);
+    if (it != m_slot.end()) {
+      m_fds[it->second].events = ev;
+      return;
     }
+    m_slot.emplace(fd, m_fds.size());
+    m_fds.push_back(pollfd{fd, ev, 0});
   }
 
-  void append_write_fd(int fd) {
-    fds.push_back(pollfd{fd, POLLOUT, 0});
-  }
+  void unwatch(int fd) {
+    auto it = m_slot.find(fd);
+    if (it == m_slot.end())
+      return;
 
-  void clear() {
-    fds.clear();
-    command_index  = -1;
-    sigchild_index = -1;
-  }
-
-  size_t size() { return fds.size(); }
-
-  int wait_for_event(const ei::TimeVal &timeout) {
-    assert(!fds.empty());
-    return poll(&fds.front(), fds.size(), timeout.millisec());
-  }
-
-  bool is_readable(FdType type, int index = -1) {
-    switch (type) {
-      case FdType::CHILD_PROC: return is_readable(index);
-      case FdType::COMMAND:    return is_readable(command_index);
-      case FdType::SIGCHILD:   return is_readable(sigchild_index);
-      default:                 return false;
+    size_t idx  = it->second;
+    size_t last = m_fds.size() - 1;
+    m_slot.erase(it);
+    if (idx != last) {
+      m_fds[idx] = m_fds[last];
+      m_slot[m_fds[idx].fd] = idx;
     }
+    m_fds.pop_back();
   }
 
-  bool is_error(FdType type, int index = -1) {
-    switch (type) {
-      case FdType::CHILD_PROC: return is_error(index);
-      case FdType::COMMAND:    return is_error(command_index);
-      case FdType::SIGCHILD:   return is_error(sigchild_index);
-      default:                 return false;
-    }
+  bool watching(int fd) const { return m_slot.count(fd) > 0; }
+  size_t size() const { return m_fds.size(); }
+
+  int wait_for_event(const ei::TimeVal& timeout) {
+    return poll(m_fds.data(), m_fds.size(), timeout.millisec());
   }
 
-  bool is_readable(int index) {
-    assert(index < int(fds.size()));
-    return index >= 0 && (fds[index].revents & (POLLIN|POLLHUP));
+  // Descriptors reported by the last wait_for_event().
+  void ready_fds(std::vector<int>& out) const {
+    out.clear();
+    for (const auto& p : m_fds)
+      if (p.revents)
+        out.push_back(p.fd);
   }
-  bool is_writable(int index) {
-    assert(index < int(fds.size()));
-    return index >= 0 && (fds[index].revents & POLLOUT);
-  }
-  bool is_error(int index) {
-    assert(index < int(fds.size()));
-    return index >= 0 && (fds[index].revents & POLLHUP);
-  }
+
+  bool is_readable(int fd) const { return revents(fd) & (POLLIN | POLLHUP | POLLNVAL); }
+  bool is_writable(int fd) const { return revents(fd) & POLLOUT; }
+  // POLLNVAL is reported as an error too, so the owner of a bad fd handles it
+  // (its read fails and it is closed) instead of the loop waking forever.
+  bool is_error(int fd)    const { return revents(fd) & (POLLHUP | POLLNVAL); }
 
 private:
-  std::vector<pollfd> fds;
-  ssize_t command_index;
-  ssize_t sigchild_index;
+  short revents(int fd) const {
+    auto it = m_slot.find(fd);
+    return it == m_slot.end() ? 0 : m_fds[it->second].revents;
+  }
+
+  std::vector<pollfd>             m_fds;
+  std::unordered_map<int, size_t> m_slot;   // fd -> index in m_fds
 };
 
 using FdHandler = PollHandler;

@@ -29,10 +29,12 @@
 #include <set>
 #endif
 
-enum class FdType {
-  COMMAND,
-  SIGCHILD,
-  CHILD_PROC
+// Interest in a descriptor, passed to FdHandler::watch(). Hangup and error are
+// always reported by the kernel. WATCH_ERROR only matters for select(2).
+enum FdWatch : int {
+  WATCH_READ  = 1,
+  WATCH_WRITE = 2,
+  WATCH_ERROR = 4
 };
 
 #if defined(USE_EPOLL)  && USE_EPOLL > 0
@@ -43,12 +45,6 @@ enum class FdType {
 #  include "select_handler.hpp"
 #endif
 
-// The handler is index-based (poll(2) and epoll(7)) rather than fd-based (select(2)).
-#if (defined(USE_EPOLL) && USE_EPOLL > 0) || (defined(USE_POLL) && USE_POLL > 0)
-#  define FD_HANDLER_INDEXED 1
-#else
-#  define FD_HANDLER_INDEXED 0
-#endif
 
 #include <assert.h>
 
@@ -195,6 +191,9 @@ extern bool             pipe_valid;
 extern bool             terminated;
 extern int              max_fds;
 extern int              sigchld_pipe[2];
+// The descriptors the event loop waits on: the command pipe, SIGCHLD, and each
+// child's stdin/stdout/stderr while they need service. Kept across passes.
+extern FdHandler        g_event_fds;
 extern Serializer       eis;
 extern MapChildrenT     children;       // Map containing all managed processes started by this port program.
 extern MapKillPidT      transient_pids; // Map of pids of custom kill commands.
@@ -547,9 +546,7 @@ struct CmdInfo {
   int              dbg            = 0;          // Debug flag
   Queue            stdin_queue;
   bool             eof_arrived    = false;
-#if FD_HANDLER_INDEXED
-  int              poll_fd_idx[3] = {-1,-1,-1}; // Indexes into the handler's list of fds (poll/epoll)
-#endif
+  std::vector<std::pair<int,int>> m_watched;   // (fd, FdWatch) registered in g_event_fds
 
   // delete default constructor, copy-ctor and assignment operator
   CmdInfo() = delete;
@@ -597,8 +594,14 @@ struct CmdInfo {
       run_deadline.set(start_time, _timeout_ms/1000, (_timeout_ms%1000)*1000);
   }
 
-  void include_stream_fd(FdHandler &fdhandler);
-  void process_stream_data(FdHandler &fdhandler);
+  // Makes g_event_fds match this child's stream state (see exec_impl.cpp).
+  void sync_watches();
+  // Removes fd from g_event_fds. Call before closing a stream fd.
+  void forget_watch(int fd);
+  // Removes every registration of this child. Call before erasing it.
+  void unwatch_all();
+  // Handles the stream fd that the loop reported ready.
+  void process_stream_fd(int fd);
 };
 
 #ifdef HAVE_CAP
@@ -679,8 +682,11 @@ bool    set_pty_opt(struct termios* tio, const std::string& key, int value);
 bool    set_cloexec_flag(int fd, bool value);
 bool    process_pid_input(CmdInfo& ci);
 void    process_pid_output(CmdInfo& ci, int stream_id, int maxsize = 4096);
-void    fanout_register_writes(FdHandler& fdhandler);
-void    fanout_flush_all();
+// Child stream registrations are re-synced for pids marked here, before the next wait.
+void    mark_child_sync(pid_t pid);
+void    sync_marked_children();
+// Handles an fd the loop reported ready that is not the command pipe or SIGCHLD.
+void    dispatch_ready_fd(int fd);
 int     send_ok(int transId, long value = -1);
 int     send_pid(int transId, pid_t pid, bool group_failed = false);
 int     send_pid_status_term(const PidStatusT& stat);
