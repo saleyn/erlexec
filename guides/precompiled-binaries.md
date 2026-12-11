@@ -31,11 +31,11 @@ The download process:
 
 1. Fetches the GitHub release information for the erlexec version in `src/erlexec.app.src`
 2. Looks for the binary matching your platform (e.g., `exec-port-linux-x86_64.gz`)
-3. Downloads the gzipped binary
-4. Decompresses and places it in `priv/{platform}/exec-port`
-5. Creates a symlink so the makefile can find it
+3. Downloads the gzipped binary and the release's `SHA256SUMS` file
+4. Checks the binary's SHA-256 digest against its `SHA256SUMS` entry
+5. Decompresses the binary and places it at `priv/exec-port`
 
-If any step fails (no network, binary not available, etc.), compilation from source is used automatically.
+If any step fails (no network, binary not available, no `SHA256SUMS` entry, digest mismatch, etc.), compilation from source is used automatically.
 
 ## Manual Download
 
@@ -75,10 +75,16 @@ SKIP_PRECOMPILED=1 rebar3 compile
 After downloading, you can verify the binary was successfully obtained:
 
 ```bash
-ls -la c_src/priv/*/exec-port*
+ls -la priv/exec-port
 ```
 
-The binary should be executable and match your platform.
+The binary should be executable. The download script has already checked it against the release's `SHA256SUMS` file, so a digest mismatch never leaves a binary behind. To check it again by hand:
+
+```bash
+curl -fsSLO https://github.com/saleyn/erlexec/releases/download/<version>/SHA256SUMS
+curl -fsSLO https://github.com/saleyn/erlexec/releases/download/<version>/exec-port-linux-x86_64.gz
+sha256sum -c --ignore-missing SHA256SUMS
+```
 
 ## For Dependency Users
 
@@ -110,10 +116,10 @@ Precompiled binaries are:
 
 - Built from the exact source code at each release tag
 - Downloaded over HTTPS only
-- Automatically verified by GitHub's release mechanism
+- Published with a `SHA256SUMS` file, and the download script refuses any archive whose SHA-256 digest does not match it
 - Extracted to a temporary location before use
 
-The download script does not require any external dependencies and uses only standard Unix utilities (`curl`, `gzip`).
+The download script uses only standard Unix utilities (`curl`, `gzip`, and `sha256sum` or `shasum`).
 
 ## Troubleshooting
 

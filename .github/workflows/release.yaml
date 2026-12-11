@@ -194,6 +194,9 @@ jobs:
           for file in "${FILES[@]}"; do
             gzip -c "$file" > "release-artifacts/$(basename "$file").gz"
           done
+          # SHA-256 digests of the release archives, checked by c_src/download-precompiled.sh
+          (cd release-artifacts && sha256sum exec-port-*.gz > SHA256SUMS)
+          cat release-artifacts/SHA256SUMS
           ls -lah release-artifacts/
 
       - name: Get optional changelog entry

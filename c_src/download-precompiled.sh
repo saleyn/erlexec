@@ -5,9 +5,11 @@
 # This script attempts to download a precompiled exec-port binary for the
 # current platform from the GitHub release whose tag matches the erlexec version
 # in src/erlexec.app.src. If successful, it extracts and places the binary in the
-# priv/ directory. If download fails, the binary isn't available, or
-# SKIP_PRECOMPILED is set, this script exits with status 1 to allow the build
-# system to compile from source.
+# priv/ directory. The release also publishes SHA256SUMS; the downloaded archive
+# must match its entry before it is extracted. If download fails, the checksum is
+# missing or does not match, the binary isn't available, or SKIP_PRECOMPILED is
+# set, this script exits with status 1 to allow the build system to compile from
+# source.
 #------------------------------------------------------------------------------
 # Copyright (c) 2006 Serge Aleynikov. All rights reserved.
 #------------------------------------------------------------------------------
@@ -75,6 +77,22 @@ get_asset_download_url() {
     sed 's/.*"\(https:[^"]*\)"$/\1/'
 }
 
+# Print the SHA-256 digest of a file (sha256sum on Linux, shasum on macOS)
+file_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# Print the digest listed for a file name in a SHA256SUMS file. Lines have the
+# form "<digest>  <name>" (or "<digest> *<name>" in binary mode).
+expected_sha256() {
+  local sums_file="$1" filename="$2"
+  awk -v f="$filename" '$2 == f || $2 == "*" f { print $1; exit }' "$sums_file"
+}
+
 # Print the absolute path with "." and ".." resolved (no symlink lookup needed for -m).
 # Falls back to the given path if realpath is unavailable.
 abspath() {
@@ -85,27 +103,41 @@ relpath() {
   realpath -m --relative-to="$2" "$1" 2>/dev/null || echo "$1"
 }
 
-# Download and extract the binary
+# Download the release archive, verify its SHA-256 digest, then extract it
 download_binary() {
-  local url="$1" target_path=$(abspath "$2")
+  local url="$1" target_path=$(abspath "$2") expected="$3"
   local disp_path=$(relpath "$target_path" "$PROJECT_ROOT")
+  local archive="$target_path.gz.tmp"
 
   echo "Downloading from: $url" >&2
 
   mkdir -p "$(dirname "$target_path")"
 
-  # Download and decompress in one go
   # -L: GitHub release downloads redirect to a CDN URL.
-  if curl -fsSL "$url" | gzip -dc > "$target_path.tmp" 2>/dev/null; then
-    mv "$target_path.tmp" "$target_path"
-    chmod +x "$target_path"
-    echo "Downloaded $disp_path" >&2
-    return 0
-  else
-    rm -f "$target_path.tmp"
-    echo "Failed to download/extract binary" >&2
+  if ! curl -fsSL -o "$archive" "$url"; then
+    rm -f "$archive"
+    echo "Failed to download binary" >&2
     return 1
   fi
+
+  local actual
+  actual=$(file_sha256 "$archive")
+  if [[ "$actual" != "$expected" ]]; then
+    rm -f "$archive"
+    echo "SHA-256 mismatch for downloaded binary (expected $expected, got $actual)" >&2
+    return 1
+  fi
+
+  if ! gzip -dc "$archive" > "$target_path.tmp" 2>/dev/null; then
+    rm -f "$archive" "$target_path.tmp"
+    echo "Failed to extract binary" >&2
+    return 1
+  fi
+  rm -f "$archive"
+  mv "$target_path.tmp" "$target_path"
+  chmod +x "$target_path"
+  echo "Downloaded $disp_path" >&2
+  return 0
 }
 
 main() {
@@ -153,7 +185,29 @@ main() {
     return 1
   fi
 
-  download_binary "$download_url" "$output_path" || return 1
+  # Without a checksum entry for this binary, the download is not trusted.
+  local sums_url
+  sums_url=$(get_asset_download_url "$release_info" "SHA256SUMS")
+  if [ -z "$sums_url" ]; then
+    echo "Release $version has no SHA256SUMS, will compile from source" >&2
+    return 1
+  fi
+
+  local sums_file expected
+  sums_file=$(mktemp) || return 1
+  if ! curl -fsSL -o "$sums_file" "$sums_url"; then
+    rm -f "$sums_file"
+    echo "Failed to download SHA256SUMS, will compile from source" >&2
+    return 1
+  fi
+  expected=$(expected_sha256 "$sums_file" "$binary_name")
+  rm -f "$sums_file"
+  if [ -z "$expected" ]; then
+    echo "No SHA256SUMS entry for $binary_name, will compile from source" >&2
+    return 1
+  fi
+
+  download_binary "$download_url" "$output_path" "$expected" || return 1
 }
 
 main "$@"
