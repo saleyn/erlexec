@@ -168,15 +168,15 @@ count_zombies() ->
   end.
 
 %% Get detailed info about a process group
-get_process_group_info(Pgid) ->
-  PgidStr = integer_to_list(Pgid),
-  % Try to get detailed process group info
-  InfoCmd = "ps -o pid,ppid,pgid,stat,cmd -g " ++ PgidStr ++ " 2>/dev/null | tail -20",
-  Result = os:cmd(InfoCmd),
-  case string:trim(Result) of
-    "" -> "(group not found or empty)";
-    Info -> Info
-  end.
+%get_process_group_info(Pgid) ->
+%  PgidStr = integer_to_list(Pgid),
+%  % Try to get detailed process group info
+%  InfoCmd = "ps -o pid,ppid,pgid,stat,cmd -g " ++ PgidStr ++ " 2>/dev/null | tail -20",
+%  Result = os:cmd(InfoCmd),
+%  case string:trim(Result) of
+%    "" -> "(group not found or empty)";
+%    Info -> Info
+%  end.
 
 %% Receive DOWN message
 receive_down(Pid, Timeout) ->
