@@ -126,7 +126,6 @@ MapChildrenT     ei::children;       // Map containing all managed processes
                                      // started by this port program.
 MapKillPidT      ei::transient_pids; // Map of pids of custom kill commands.
 ExitedChildrenT  ei::exited_children;// Set of processed SIGCHLD events
-MapGroupCleanupT ei::group_cleanups; // Map of pids pending group cleanup
 pid_t            ei::self_pid;
 sigset_t         ei::sigchld_mask;   // Signal mask for SIGCHLD synchronization
 

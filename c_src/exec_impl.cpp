@@ -1117,7 +1117,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
             }
           }
           if (!op.pty_opts().empty()) {
-            MapPtyOpt pty_opts = op.pty_opts();
+            const MapPtyOpt& pty_opts = op.pty_opts();
             struct termios ios{};
             if (tcgetattr(fds_pre, &ios) == 0) {
               for (auto it = pty_opts.begin(), end = pty_opts.end(); it != end; ++it)
@@ -1138,7 +1138,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
       }
     }
     if (!op.pty_opts().empty()) {
-      MapPtyOpt pty_opts = op.pty_opts();
+      const MapPtyOpt& pty_opts = op.pty_opts();
       struct termios ios{};
       if (tcgetattr(fdm, &ios) == 0) {
         for (auto it = pty_opts.begin(), end = pty_opts.end(); it != end; ++it)

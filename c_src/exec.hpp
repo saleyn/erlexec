@@ -167,22 +167,20 @@ class  CmdOptions;
 // Types
 //-----------------------------------------------------------------------------
 
-typedef unsigned char byte;
-typedef int   exit_status_t;
-typedef pid_t kill_cmd_pid_t;
-typedef std::list<std::string>                  CmdArgsList;
-typedef std::pair<pid_t, exit_status_t>         PidStatusT;
-typedef std::pair<pid_t, CmdInfo>               PidInfoT;
-typedef std::unordered_map<pid_t, CmdInfo>      MapChildrenT;
-typedef std::pair<kill_cmd_pid_t, pid_t>        KillPidStatusT;
-typedef std::pair<pid_t, ei::TimeVal>           KillPidInfoT;
-typedef std::map <kill_cmd_pid_t, KillPidInfoT> MapKillPidT;
-typedef std::map<std::string, std::optional<std::string>> MapEnv;
-typedef MapEnv::iterator                        MapEnvIterator;
-typedef std::map<std::string, int>              MapPtyOpt;
-typedef std::map<pid_t, exit_status_t>          ExitedChildrenT;
-typedef std::pair<exit_status_t, pid_t>         PendingGroupCleanupT;  // {exit_status, pid}
-typedef std::map<pid_t, PendingGroupCleanupT>   MapGroupCleanupT;
+using byte             = unsigned char;
+using exit_status_t    = int;
+using kill_cmd_pid_t   = pid_t;
+using CmdArgsList      = std::list<std::string>;
+using PidStatusT       = std::pair<pid_t, exit_status_t>;
+using PidInfoT         = std::pair<pid_t, CmdInfo>;
+using MapChildrenT     = std::unordered_map<pid_t, CmdInfo>;
+using KillPidStatusT   = std::pair<kill_cmd_pid_t, pid_t>;
+using KillPidInfoT     = std::pair<pid_t, ei::TimeVal>;
+using MapKillPidT      = std::map<kill_cmd_pid_t, KillPidInfoT>;
+using MapEnv           = std::map<std::string, std::optional<std::string>>;
+using MapEnvIterator   = MapEnv::iterator;
+using MapPtyOpt        = std::map<std::string, int>;
+using ExitedChildrenT  = std::map<pid_t, exit_status_t>;
 
 static const char* CS_DEV_NULL  = "/dev/null";
 
@@ -203,7 +201,6 @@ extern Serializer       eis;
 extern MapChildrenT     children;       // Map containing all managed processes started by this port program.
 extern MapKillPidT      transient_pids; // Map of pids of custom kill commands.
 extern ExitedChildrenT  exited_children;// Set of processed SIGCHLD events
-extern MapGroupCleanupT group_cleanups; // Map of pids pending group cleanup {gid -> {exit_status, pid}}
 extern pid_t            self_pid;
 extern sigset_t         sigchld_mask;   // Signal mask for SIGCHLD synchronization
 
