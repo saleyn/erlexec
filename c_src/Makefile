@@ -158,8 +158,8 @@ COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 
 # The precompiled exec-port is downloaded only when erlexec is built as a
 # dependency of another project (rebar3 sets REBAR_BARE_COMPILER_OUTPUT_DIR).
-# REBUILD_ERLEXEC forces a local source build and never downloads.
-DOWNLOAD_PRECOMPILED := $(if $(REBUILD_ERLEXEC),,$(if $(REBAR_BARE_COMPILER_OUTPUT_DIR),1,))
+# REBUILD_ERLEXEC or SKIP_PRECOMPILED forces a local source build and never downloads.
+DOWNLOAD_PRECOMPILED := $(if $(or $(REBUILD_ERLEXEC),$(SKIP_PRECOMPILED)),,$(if $(REBAR_BARE_COMPILER_OUTPUT_DIR),1,))
 
 all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt
 	+@if [ -n "$(DOWNLOAD_PRECOMPILED)" ] && [ -f "$(EXE_OUTPUT)" ]; then \

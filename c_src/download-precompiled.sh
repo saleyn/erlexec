@@ -3,10 +3,11 @@
 # Download precompiled exec-port binary from GitHub releases.
 #
 # This script attempts to download a precompiled exec-port binary for the
-# current platform from the latest GitHub release. If successful, it extracts
-# and places the binary in the priv/ directory. If download fails or the binary
-# isn't available, this script exits with status 1 to allow the build system to
-# compile from source.
+# current platform from the GitHub release whose tag matches the erlexec version
+# in src/erlexec.app.src. If successful, it extracts and places the binary in the
+# priv/ directory. If download fails, the binary isn't available, or
+# SKIP_PRECOMPILED is set, this script exits with status 1 to allow the build
+# system to compile from source.
 #------------------------------------------------------------------------------
 # Copyright (c) 2006 Serge Aleynikov. All rights reserved.
 #------------------------------------------------------------------------------
@@ -49,12 +50,17 @@ get_binary_filename() {
   fi
 }
 
-# Fetch the latest release info from GitHub API
-get_github_latest_release() {
-  local repo_owner="$1" repo_name="$2"
-  local url="https://api.github.com/repos/${repo_owner}/${repo_name}/releases/latest"
+# Fetch the release info for an exact tag from the GitHub API
+get_github_release() {
+  local repo_owner="$1" repo_name="$2" tag="$3"
+  local url="https://api.github.com/repos/${repo_owner}/${repo_name}/releases/tags/${tag}"
 
   curl -fsS "$url" 2>/dev/null || return 1
+}
+
+# Print the erlexec version from src/erlexec.app.src
+get_erlexec_version() {
+  grep -o '{vsn, *"[^"]*"' "${PROJECT_ROOT}/src/erlexec.app.src" | head -1 | cut -d'"' -f2
 }
 
 # Extract download URL from release JSON
@@ -103,6 +109,11 @@ download_binary() {
 }
 
 main() {
+  if [[ -n "${SKIP_PRECOMPILED:-}" ]]; then
+    echo "SKIP_PRECOMPILED is set, will compile from source" >&2
+    return 1
+  fi
+
   # Detect target platform
   local target
   target=$(determine_platform)
@@ -114,17 +125,22 @@ main() {
 
   [[ "$target" == windows* ]] && output_path="${output_path}.exe"
 
-  # Try to download precompiled binary
+  # Try to download the precompiled binary of this erlexec version. Pinning to the
+  # version keeps the binary's protocol in step with the checked-out src/.
   local repo_owner="saleyn" repo_name="erlexec"
+  local version
+  version=$(get_erlexec_version)
+  if [[ -z "$version" ]]; then
+    echo "Cannot determine erlexec version, will compile from source" >&2
+    return 1
+  fi
+
   local release_info
-  release_info=$(get_github_latest_release "$repo_owner" "$repo_name") || {
-    echo "Could not fetch release information, will compile from source" >&2
+  release_info=$(get_github_release "$repo_owner" "$repo_name" "$version") || {
+    echo "No release $version available, will compile from source" >&2
     return 1
   }
-
-  local version
-  version=$(echo "$release_info" | grep -o '"tag_name": "[^"]*"' | cut -d'"' -f4 | head -1)
-  echo "Latest release: $version" >&2
+  echo "Release: $version" >&2
 
   local binary_name
   binary_name=$(get_binary_filename "$target")

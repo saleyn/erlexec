@@ -20,7 +20,7 @@ When you compile erlexec, the build system automatically attempts to download th
 
 1. During the build process, the `download-precompiled.sh` script runs
 2. It detects your platform (OS + architecture)
-3. If a binary is available in the latest GitHub release, it downloads and extracts it
+3. If a binary is available in the GitHub release matching the erlexec version, it downloads and extracts it
 4. If the download fails or no binary is available, the build proceeds to compile from source
 
 This means in the common case, users get a fast binary download instead of waiting for compilation.
@@ -29,7 +29,7 @@ This means in the common case, users get a fast binary download instead of waiti
 
 The download process:
 
-1. Fetches the latest release information from GitHub API
+1. Fetches the GitHub release information for the erlexec version in `src/erlexec.app.src`
 2. Looks for the binary matching your platform (e.g., `exec-port-linux-x86_64.gz`)
 3. Downloads the gzipped binary
 4. Decompresses and places it in `priv/{platform}/exec-port`
