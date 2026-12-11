@@ -874,7 +874,7 @@ send(OsPid, Data)
 
 %%-------------------------------------------------------------------------
 -doc "Append binary data to a file via the port process.".
--spec write_file(Path :: string() | binary(), Data :: binary()) -> ok.
+-spec write_file(Path :: string() | binary(), Data :: binary()) -> ok | {error, term()}.
 write_file(Path, Data) when (is_list(Path) orelse is_binary(Path)), is_binary(Data) ->
   gen_server:call(?MODULE, {port, {write_file, Path, Data}}).
 
@@ -1696,7 +1696,7 @@ is_port_command({send, OsPid, Data}, _Pid, _State)
   {ok, {stdin, OsPid, Data}};
 is_port_command({write_file, Path, Data}, _Pid, _State)
     when (is_list(Path) orelse is_binary(Path)), is_binary(Data) ->
-  {ok, {write_file, Path, Data}};
+  {ok, {write_file, Path, Data}, undefined, undefined, []};
 is_port_command({open_pipe}, _Pid, _State) ->
   {ok, {open_pipe}, undefined, undefined, []};
 is_port_command({close_pipe, Fd}, _Pid, _State) when is_integer(Fd) ->

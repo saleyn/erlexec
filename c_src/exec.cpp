@@ -112,7 +112,6 @@ static bool finalize_group_isolated = false;
 
 static int run_as_euid    = std::numeric_limits<int>::max();
 static std::string g_capabilities = "";  // Custom capabilities to set on startup
-static std::map<std::string, int> g_file_sinks;
 // Sibling pipe fds handed out by {open_pipe} that no spawn has consumed yet.
 // {close_pipe, Fd} may close only these, so a stale or foreign fd is never touched.
 static std::set<int> g_pending_pipe_fds;
@@ -148,58 +147,37 @@ static void consume_sibling_pipe_fds(const CmdOptions& po)
       g_pending_pipe_fds.erase(writer.second);
 }
 
-static int get_or_open_file_sink_fd(const std::string& path)
+// Appends data to path and returns 0, or the errno of the failing call. The file
+// is opened for each call and closed before returning. A cached fd would keep
+// writing to the old inode after the file was deleted or replaced, and would hold
+// one fd per path until the port exits.
+static int append_file_chunk(const std::string& path, const std::string& data)
 {
   if (path.empty())
-    return -1;
-
-  auto it = g_file_sinks.find(path);
-  if (it != g_file_sinks.end()) {
-    if (it->second >= 0)
-      return it->second;
-    g_file_sinks.erase(it);
-  }
+    return ENOENT;
 
   int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
   if (fd < 0)
-    return -1;
-
-  g_file_sinks[path] = fd;
-  return fd;
-}
-
-static bool append_file_chunk(const std::string& path, const std::string& data)
-{
-  int fd = get_or_open_file_sink_fd(path);
-  if (fd < 0)
-    return false;
+    return errno;
 
   const char* buf = data.data();
   ssize_t remaining = static_cast<ssize_t>(data.size());
+  int err = 0;
 
   while (remaining > 0) {
     ssize_t n = write(fd, buf, static_cast<size_t>(remaining));
     if (n < 0) {
       if (errno == EINTR)
         continue;
-      close(fd);
-      g_file_sinks.erase(path);
-      return false;
+      err = errno;
+      break;
     }
     buf += n;
     remaining -= n;
   }
 
-  return true;
-}
-
-static void close_file_sinks()
-{
-  for (auto& it : g_file_sinks) {
-    if (it.second >= 0)
-      close(it.second);
-  }
-  g_file_sinks.clear();
+  close(fd);
+  return err;
 }
 
 //-----------------------------------------------------------------------------
@@ -801,9 +779,12 @@ bool process_command(bool is_err)
         break;
       }
 
-      if (!append_file_chunk(path, data)) {
-        DEBUG(debug, "write_file failed for '%s': %s", path.c_str(), strerror(errno));
-      }
+      // Reply to Erlang, so write_file/2 returns only after the data is written.
+      if (int err = append_file_chunk(path, data); err == 0)
+        send_ok(transId, -1);
+      else
+        send_error_str(transId, false, "write_file failed for '%s': %s",
+                       path.c_str(), strerror(err));
       break;
     }
     case OPEN_PIPE: {
@@ -1131,8 +1112,6 @@ int finalize()
   }
 
   DEBUG(debug, "Exiting (%d)", old_terminated);
-
-  close_file_sinks();
 
   return old_terminated;
 }
