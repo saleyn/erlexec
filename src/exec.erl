@@ -853,9 +853,14 @@ ospid(Pid) when is_pid(Pid) ->
 Get `Pid` of the given `OsPid`.  The `OsPid` must be created
 previously by running the run/2 or run_link/2 commands.
 """.
--spec pid(OsPid::ospid()) -> pid() | undefined | {error, timeout}.
+-spec pid(OsPid::ospid()) -> pid() | undefined.
 pid(OsPid) when is_integer(OsPid) ->
-  gen_server:call(?MODULE, {pid, OsPid}).
+  % Read the registry directly: it is a protected table, so any process may
+  % look up an entry, and no gen_server round trip is needed.
+  case registry_lookup(OsPid) of
+    [{_, Pid}] -> Pid;
+    _          -> undefined
+  end.
 
 %%-------------------------------------------------------------------------
 -doc """
@@ -872,7 +877,36 @@ send(OsPid, <<Chunk:(?MAX_PACKET_SIZE)/binary, Tail/binary>>)
 send(OsPid, Data)
   when (is_integer(OsPid) orelse is_pid(OsPid)),
        (is_binary(Data)   orelse Data =:= eof) ->
-  gen_server:call(?MODULE, {port, {send, OsPid, Data}}).
+  % Stdin data needs no reply from the port, so write it to the port from
+  % the caller instead of routing it through the gen_server.
+  case os_pid_for_send(OsPid) of
+    {ok, Id} ->
+      erlang:port_command(registry_port(), term_to_binary({0, {stdin, Id, Data}})),
+      ok;
+    error ->
+      {error, no_process}
+  end.
+
+% Resolve the OsPid for a stdin write. A Pid must be a managed process.
+os_pid_for_send(OsPid) when is_integer(OsPid) ->
+  {ok, OsPid};
+os_pid_for_send(Pid) when is_pid(Pid) ->
+  case registry_lookup(Pid) of
+    [{Pid, OsPid}] when is_integer(OsPid) -> {ok, OsPid};
+    _                                     -> error
+  end.
+
+% The registry table is owned by the gen_server. It is missing when exec is
+% not running, and then callers exit with noproc, as a gen_server:call would.
+registry_lookup(Key) ->
+  try ets:lookup(exec_mon, Key)
+  catch error:badarg -> exit(noproc)
+  end.
+
+registry_port() ->
+  try ets:lookup_element(exec_mon, port, 2)
+  catch error:badarg -> exit(noproc)
+  end.
 
 %%-------------------------------------------------------------------------
 -doc """
@@ -1168,6 +1202,8 @@ init([Options]) ->
         {stop, {port_exited_with_status, Status}}
     after 350 ->
       Tab = ets:new(exec_mon, [protected,named_table]),
+      % The port id is read by send/2 in callers, which write stdin directly.
+      true = ets:insert(Tab, {port, Port}),
       {ok, #state{port=Port, limit_users=Users, debug=Debug, registry=Tab, root=Root}}
     end
   catch
@@ -1199,12 +1235,6 @@ handle_call({port, Instruction}, From, #state{last_trans=Last, trans=Pending} = 
     {noreply, State#state{last_trans=Next, trans=Requests}}
   catch _:{error, Why} ->
     {reply, {error, Why}, State}
-  end;
-
-handle_call({pid, OsPid}, _From, State) ->
-  case ets:lookup(exec_mon, OsPid) of
-    [{_, Pid}] -> {reply, Pid, State};
-    _          -> {reply, undefined, State}
   end;
 
 handle_call(Request, _From, _State) ->
