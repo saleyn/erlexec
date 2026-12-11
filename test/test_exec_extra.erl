@@ -250,7 +250,7 @@ test_cgroup_map_rejects_controllers_field() ->
     end.
 
 test_cgroup_option_accepts_map() ->
-    case exec:run("cat /proc/self/cgroup", [sync, stdout,
+    case exec:run("cat /proc/self/cgroup", [sync, stdout, stderr,
         {cgroup, #{create => true,
                    clear => true,
                    limits => #{cpu => "max 100000 100000",
@@ -259,11 +259,52 @@ test_cgroup_option_accepts_map() ->
                                io => "8:0 rbps=1048576"}}}]) of
         {ok, Result} ->
             ?assertMatch([{stdout,[<<"0::/", _/binary>>]}], Result);
-        {error, _} ->
-            ?assert(false, "unexpected error in applying cgroup limits");
+        {error, Reason} ->
+            %% Without cgroup write access the attach must fail the command
+            %% and name the resolved directory, not run unconstrained.
+            ?assertNotEqual(nomatch, string:find(error_text(Reason), "/sys/fs/cgroup/erlexec"));
         Other ->
             ?assert(false, {unexpected_result, Other})
     end.
+
+%% Regression: a relative cgroup path is resolved under the cgroup v2 mount,
+%% not the filesystem root. Without write access to the mount the attach must
+%% fail the command and name /sys/fs/cgroup/<Name>; with access the child must
+%% be in the cgroup.
+test_cgroup_relative_path_resolves_under_mount() ->
+    Name = unique_cgroup_name("erlexec_cg_rel_"),
+    assert_cgroup_attached_or_error(Name, {cgroup, Name}).
+
+%% Regression: the structured form must honor `path`. It was previously dropped
+%% because the key handling only ran inside the `limits` branch.
+test_cgroup_map_path_is_honored() ->
+    Name = unique_cgroup_name("erlexec_cg_map_"),
+    assert_cgroup_attached_or_error(Name, {cgroup, #{path => Name}}).
+
+test_cgroup_rejects_parent_components() ->
+    case exec:run("cat /proc/self/cgroup", [sync, stdout, stderr,
+                                            {cgroup, "/../escape"}]) of
+        {error, Reason} ->
+            ?assertNotEqual(nomatch, string:find(error_text(Reason), "must not contain '..'"));
+        Other ->
+            ?assert(false, {unexpected_result, Other})
+    end.
+
+unique_cgroup_name(Prefix) ->
+    Prefix ++ integer_to_list(erlang:unique_integer([positive])).
+
+assert_cgroup_attached_or_error(Name, Opt) ->
+    case exec:run("cat /proc/self/cgroup", [sync, stdout, stderr, Opt]) of
+        {ok, [{stdout, [Out]}]} ->
+            ?assertNotEqual(nomatch, binary:match(Out, <<"0::/", (list_to_binary(Name))/binary>>));
+        {error, Reason} ->
+            ?assertNotEqual(nomatch, string:find(error_text(Reason), "/sys/fs/cgroup/" ++ Name));
+        Other ->
+            ?assert(false, {unexpected_result, Other})
+    end.
+
+error_text(Reason) ->
+    lists:flatten(io_lib:format("~p", [Reason])).
 
 %% Helper: Verify capabilities in process status output
 %% Capabilities are shown in /proc/{pid}/status as Cap* fields in hex
@@ -769,7 +810,13 @@ cgroup_tests() ->
              [
                  {"Test cgroup option acceptance",     ?_test(test_cgroup_option_accepts_path())},
                  {"Test cgroup map controllers",       ?_test(test_cgroup_map_rejects_controllers_field())},
-                 {"Test cgroup map option acceptance", ?_test(test_cgroup_option_accepts_map())}
+                 {"Test cgroup map option acceptance", ?_test(test_cgroup_option_accepts_map())},
+                 {"Test cgroup relative path resolves under the cgroup mount",
+                     ?_test(test_cgroup_relative_path_resolves_under_mount())},
+                 {"Test cgroup map path is honored",
+                     ?_test(test_cgroup_map_path_is_honored())},
+                 {"Test cgroup rejects '..' components",
+                     ?_test(test_cgroup_rejects_parent_components())}
              ];
          _ ->
              []

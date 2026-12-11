@@ -367,12 +367,13 @@ Command options:
   : Attach the child process to a Linux cgroup path. `Path` may be a string or
   binary such as "/erlexec/myjob" or "myjob". This is the cgroup directory
   path relative to the mounted cgroup filesystem root, typically
-  `/sys/fs/cgroup` on a cgroup v2 system, so `/erlexec/myjob` maps to
-  `/sys/fs/cgroup/erlexec/myjob`. The port program attempts to create the
-  directory hierarchy and add the spawned PID to `cgroup.procs` when permitted.
-  This feature is Linux-only and best-effort: if the current user does not have
-  permission or the system does not expose cgroups, the option is ignored without
-  failing the command.
+  `/sys/fs/cgroup` on a cgroup v2 system, so both `/erlexec/myjob` and
+  `myjob` map to `/sys/fs/cgroup/erlexec/myjob` and `/sys/fs/cgroup/myjob`.
+  Paths containing `..` are rejected. The port program creates the directory
+  hierarchy and adds the spawned PID to `cgroup.procs`. This feature is
+  Linux-only. If the directory cannot be created or the PID cannot be attached
+  (for example, the user lacks permission or cgroups are not exposed), the
+  command fails with an error and the process is not started.
 - `{cgroup, #{path   => string()|binary(),
               create => true|false,
               clear  => true|false,
@@ -393,8 +394,9 @@ Command options:
   [cgroup-v2](https://www.kernel.org/doc/html/latest/admin-guide/cgroup-v2.html) and
   [cgroups](https://man7.org/linux/man-pages/man7/cgroups.7.html). There is no separate
   `controllers` list in this API: the effective controller or file names are the
-  keys inside `limits`. This form is also Linux-only and best-effort: failures
-  are ignored unless they are clearly fatal to the port itself.
+  keys inside `limits`. This form is also Linux-only. A failure to create the
+  cgroup, write a limit, or attach the PID fails the command and the process
+  is not started, so a job never runs without the limits it asked for.
 
   Example:
   ```erlang

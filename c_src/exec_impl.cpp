@@ -300,6 +300,37 @@ static std::string cgroup_controller_name(const std::string& key)
   return normalized;
 }
 
+//-----------------------------------------------------------------------------
+// The cgroup option names a directory relative to the cgroup v2 mount, so
+// "/erlexec/job" and "erlexec/job" both map to "/sys/fs/cgroup/erlexec/job".
+// A ".." component is rejected so the path cannot escape the mount.
+static bool resolve_cgroup_path(const std::string& cgroup_path,
+    std::string& resolved, std::string& error)
+{
+  const std::string root = "/sys/fs/cgroup";
+  resolved = root;
+  size_t start = 0;
+  while (start < cgroup_path.size()) {
+    size_t end = cgroup_path.find('/', start);
+    if (end == std::string::npos)
+      end = cgroup_path.size();
+    auto part = cgroup_path.substr(start, end - start);
+    start = end + 1;
+    if (part.empty() || part == ".")
+      continue;
+    if (part == "..") {
+      error = "cgroup path must not contain '..': " + cgroup_path;
+      return false;
+    }
+    resolved += "/" + part;
+  }
+  if (resolved == root) {
+    error = "cgroup path is empty";
+    return false;
+  }
+  return true;
+}
+
 static bool enable_cgroup_controllers(const std::string& cgroup_path,
     const std::map<std::string, std::string>& limits,
     std::string& error)
@@ -356,17 +387,10 @@ static bool enable_cgroup_controllers(const std::string& cgroup_path,
   return true;
 }
 
-static bool apply_cgroup_limits(const std::string& cgroup_path,
+static bool apply_cgroup_limits(const std::string& path,
     const std::map<std::string, std::string>& limits,
     std::string& error)
 {
-  if (cgroup_path.empty())
-    return true;
-
-  std::string path = cgroup_path;
-  if (path[0] != '/')
-    path = std::string("/") + path;
-
   if (!enable_cgroup_controllers(path, limits, error))
     return false;
 
@@ -389,46 +413,27 @@ static bool apply_cgroup_limits(const std::string& cgroup_path,
 
 static bool attach_pid_to_cgroup(const std::string& cgroup_path,
     const std::map<std::string, std::string>& limits,
-    bool create,
-    bool clear,
     pid_t pid,
     std::string& error)
 {
   if (cgroup_path.empty())
     return true;
 
-  std::string path = cgroup_path;
-  if (path[0] != '/')
-    path = std::string("/") + path;
+  std::string path;
+  if (!resolve_cgroup_path(cgroup_path, path, error))
+    return false;
 
-  if (create || clear || !limits.empty()) {
-    if (!ensure_cgroup_dir(path, error)) {
-      DEBUG(debug, "Ignoring cgroup attach failure for path '%s': %s",
-            path.c_str(), error.c_str());
-      return true;
-    }
-    if (!apply_cgroup_limits(path, limits, error)) {
-      DEBUG(debug, "Ignoring cgroup limit application failure for path '%s': %s",
-            path.c_str(), error.c_str());
-      return true;
-    }
-  } else {
-    int saved_errno = 0;
-    if (!ensure_cgroup_dir(path, error)) {
-      saved_errno = errno;
-      DEBUG(debug, "Ignoring cgroup attach failure for path '%s': %s",
-            path.c_str(), error.c_str());
-      errno = saved_errno;
-      return true;
-    }
-  }
+  if (!ensure_cgroup_dir(path, error))
+    return false;
+
+  if (!apply_cgroup_limits(path, limits, error))
+    return false;
 
   std::string procs_file = path + "/cgroup.procs";
   int fd = open(procs_file.c_str(), O_WRONLY | O_CLOEXEC);
   if (fd < 0) {
     error = "Cannot open cgroup.procs for '" + path + "': " + strerror(errno);
-    DEBUG(debug, "%s", error.c_str());
-    return true;
+    return false;
   }
 
   char pidbuf[32];
@@ -437,8 +442,7 @@ static bool attach_pid_to_cgroup(const std::string& cgroup_path,
   close_fd_if_open(fd);
   if (n < 0) {
     error = "Cannot add pid " + std::to_string(pid) + " to cgroup '" + path + "': " + strerror(errno);
-    DEBUG(debug, "%s", error.c_str());
-    return true;
+    return false;
   }
   return true;
 }
@@ -1401,10 +1405,10 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
     #ifdef __linux__
       std::string cgroup_err;
       if (!attach_pid_to_cgroup(op.cgroup(), op.cgroup_limits(),
-            op.cgroup_create(), op.cgroup_clear(), getpid(), cgroup_err)) {
+            getpid(), cgroup_err)) {
         err.write("Cannot attach pid %d to cgroup '%s': %s",
             getpid(), op.cgroup().c_str(), cgroup_err.c_str());
-        perror(err.c_str());
+        fprintf(stderr, "%s\n", err.c_str());
         exit(EXIT_FAILURE);
       }
     #else
@@ -2810,22 +2814,22 @@ int CmdOptions::ei_decode(bool getcmd)
               }
               m_cgroup_limits[limit_key] = limit_value;
             }
-
-            if (key == "path" || key == "cgroup")
-              m_cgroup = value_s;
-            else if (key == "create")
-              m_cgroup_create = (value_s == "true");
-            else if (key == "clear")
-              m_cgroup_clear = (value_s == "true");
-            else if (key == "controllers") {
-              m_err << op << " - unsupported cgroup option 'controllers'; use limits => #{Controller => Value}";
-              return -1;
-            } else if (key != "limits") {
-              m_err << op << " - invalid cgroup option '" << key << "'; use: path, create, clear, limits";
-              return -1;
-            }
           } else {
             m_err << op << " - unsupported cgroup value type (key=" << key << ", value_type=" << value_type << ")";
+            return -1;
+          }
+
+          if (key == "path" || key == "cgroup")
+            m_cgroup = value_s;
+          else if (key == "create")
+            m_cgroup_create = (value_s == "true");
+          else if (key == "clear")
+            m_cgroup_clear = (value_s == "true");
+          else if (key == "controllers") {
+            m_err << op << " - unsupported cgroup option 'controllers'; use limits => #{Controller => Value}";
+            return -1;
+          } else if (key != "limits") {
+            m_err << op << " - invalid cgroup option '" << key << "'; use: path, create, clear, limits";
             return -1;
           }
         }
