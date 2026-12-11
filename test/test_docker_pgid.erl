@@ -98,15 +98,15 @@ test_group_state_after_sigkill() ->
 
 %% Test 4: Detailed process group state inspection
 test_group_state_reporting() ->
-  {ok, Pid1, G1} = exec:run(["/bin/sleep", "10"], [{group, 0}, kill_group, monitor]),
-  {ok, Pid2, G2} = exec:run(["/bin/sleep", "10"], [{group, 0}, kill_group, monitor]),
+  {ok, Pid1, _G1} = exec:run(["/bin/sleep", "10"], [{group, 0}, kill_group, monitor]),
+  {ok, Pid2, _G2} = exec:run(["/bin/sleep", "10"], [{group, 0}, kill_group, monitor]),
 
   % Get detailed process info while groups are alive
-  Info1 = get_process_group_info(G1),
-  Info2 = get_process_group_info(G2),
+  %Info1 = get_process_group_info(G1),
+  %Info2 = get_process_group_info(G2),
 
-  ?debugFmt("Group 1 (pgid=~w): ~s~nGroup 2 (pgid=~w): ~s",
-             [G1, Info1, G2, Info2]),
+  %?debugFmt("Group 1 (pgid=~w): ~s~nGroup 2 (pgid=~w): ~s",
+  %           [G1, Info1, G2, Info2]),
 
   % Cleanup
   exec:stop(Pid1),
@@ -121,14 +121,15 @@ test_managed_notification_delivery() ->
   {ok, Pid, Pgid} = exec:run(["/bin/sleep", "1"],
     [{group, 0}, kill_group, monitor, notify_group_exit]),
 
-  ?debugFmt("Started process group pgid=~w, waiting for notification...", [Pgid]),
+  %?debugFmt("Started process group pgid=~w, waiting for notification...", [Pgid]),
 
   % Wait for either the {group_exit, Pgid, Result} notification or timeout
-  StartTime = os:system_time(millisecond),
+  %StartTime = os:system_time(millisecond),
   receive
     {group_exit, Pgid, _Result} ->
-      ElapsedTime = os:system_time(millisecond) - StartTime,
-      ?debugFmt("Received group_exit notification after ~wms", [ElapsedTime]);
+      %ElapsedTime = os:system_time(millisecond) - StartTime,
+      %?debugFmt("Received group_exit notification after ~wms", [ElapsedTime]);
+      ok;
     Unexpected ->
       ?debugFmt("Unexpected message: ~w", [Unexpected])
   after
@@ -136,9 +137,9 @@ test_managed_notification_delivery() ->
       % Timeout - this indicates notifications don't work (expected in Docker)
       case is_docker() of
         true ->
-          ?debugFmt("Notifications not delivered in Docker (namespace isolation)", []);
+          ?debugFmt("==> Notifications not delivered in Docker (namespace isolation)", []);
         false ->
-          ?debugFmt("Timeout waiting for group_exit notification (should work on native)", [])
+          ?debugFmt("==> Timeout waiting for group_exit notification (should work on native)", [])
       end
   end,
   exec:stop(Pid),
