@@ -513,7 +513,7 @@ route_native_stream(FromId, Stream, Data, State0) ->
   lists:foldl(
     fun(#{to := ToPath, to_port := file}, StateAcc) ->
       %% File routing for MIXED cases (pure-file cases are already handled natively by C++).
-      exec:write_file(ToPath, Data),
+      _ = file:write_file(ToPath, Data, [append]),
       StateAcc;
        (#{to := ToId, to_port := sink}, StateAcc) ->
       deliver_sink(ToId, Stream, FromId, Data, StateAcc);

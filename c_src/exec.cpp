@@ -20,65 +20,66 @@
       | <----------- {TransId::integer(), Reply} ----------- |
 
   Instruction =
-    {manage, OsPid::integer(), Options}              |
-    {run,   Cmd::string(), Options}                  |
-    {list}                                           |
-    {debug,Level::integer()}                         |
-    {stop, OsPid::integer()}                         |
-    {kill, OsPid::integer(), Signal::integer()}      |
-    {stdin, OsPid::integer(), Data::binary()}        |
-    {write_file, Path::string()|binary(), Data::binary()} | // Append Data to Path
-    {open_pipe}                                        // Graph-internal: allocate a
-                                                         // sibling-to-sibling pipe; see
-                                                         // exec_graph:allocate_sibling_pipes/1
+    {manage, OsPid::integer(), Options}                   |
+    {run,   Cmd::string(), Options}                       |
+    {list}                                                |
+    {debug,Level::integer()}                              |
+    {stop, OsPid::integer()}                              |
+    {kill, OsPid::integer(), Signal::integer()}           |
+    {stdin, OsPid::integer(), Data::binary()}             |
+    {open_pipe}                                             // Graph-internal: allocate a
+                                                            // sibling-to-sibling pipe; see
+                                                            // exec_graph:allocate_sibling_pipes/1
 
   Options = [Option]
   Option  =
-    {cd, Dir::string()}                              |
-    {env, [clear | string() | {string(), string()}]} |
-    {kill, Cmd::string()}                            |
-    {kill_timeout, Sec::integer()}                   |
-    kill_group                                       |
-    {timeout, Ms::integer()}                         | // Wall-clock watchdog: kill the
-                                                       // process if still running Ms ms
-                                                       // after spawn. Distinct from
-                                                       // kill_timeout, which only governs
-                                                       // the escalation window *after* a
-                                                       // stop/kill was already requested.
-    stats                                            | // Deliver {pid_stats, ...} (rusage +
-                                                       // wall time) just before exit_status
-    {group, integer() | string()}                    |
-    {user, User::string()}                           |
-    {nice, Priority::integer()}                      |
-    stdin  | {stdin, null | close | File::string()}  |
-    stdout | {stdout, Device::string()}              |
-    stderr | {stderr, Device::string()}              |
-    {stdout_files, [{Path, [Option]} | Path]}        | // Native multi-destination fanout:
-    {stderr_files, [{Path, [Option]} | Path]}        | // fan out to extra files beyond the
-                                                       // primary stdout/stderr redirect
-    pty    | {pty, [{echo, 1}, ...]}                 |
-    pty_echo                                         |
-    {success_exit_code, N::integer()}                |
-    {graph_group}                                    | // Graph-internal: on *abnormal* exit
-                                                       // only, kill the rest of this task's
-                                                       // process group (see CmdInfo::graph_group)
-    {stdout_sibling_pipes, [{ConsumerId, WriteFd}]}  | // Graph-internal: native sibling-pipe
-    {stderr_sibling_pipes, [{ConsumerId, WriteFd}]}  | // fanout write-ends (see
-                                                       // exec_graph:add_sibling_pipe_opts/3)
-    {stdin_from_sibling, ReadFd::integer()}            // Graph-internal: use this
-                                                       // pre-opened read-end as stdin
-                                                       // instead of creating a new pipe
+    {cd, Dir::string()}                                   |
+    {env, [clear | string() | {string(), string()}]}      |
+    {kill, Cmd::string()}                                 |
+    {kill_timeout, Sec::integer()}                        |
+    kill_group                                            |
+    {timeout, Ms::integer()}                              | // Wall-clock watchdog: kill the
+                                                            // process if still running Ms ms
+                                                            // after spawn. Distinct from
+                                                            // kill_timeout, which only governs
+                                                            // the escalation window *after* a
+                                                            // stop/kill was already requested.
+    stats                                                 | // Deliver {pid_stats, ...} (rusage +
+                                                            // wall time) just before exit_status
+    {group, integer() | string()}                         |
+    {user, User::string()}                                |
+    {nice, Priority::integer()}                           |
+    stdin  | {stdin, null | close | File::string()}       |
+    stdout | {stdout, Device::string()}                   |
+    stderr | {stderr, Device::string()}                   |
+    {stdout_files, [{Path, [Option]} | Path]}             | // Native multi-destination fanout:
+    {stderr_files, [{Path, [Option]} | Path]}             | // fan out to extra files beyond the
+                                                            // primary stdout/stderr redirect
+    pty    | {pty, [{echo, 1}, ...]}                      |
+    pty_echo                                              |
+    {success_exit_code, N::integer()}                     |
+    {graph_group}                                         | // Graph-internal: on *abnormal* exit
+                                                            // only, kill the rest of this task's
+                                                            // process group (see CmdInfo::graph_group)
+    {stdout_sibling_pipes, [{ConsumerId, WriteFd}]}       | // Graph-internal: native sibling-pipe
+    {stderr_sibling_pipes, [{ConsumerId, WriteFd}]}       | // fanout write-ends (see
+                                                            // exec_graph:add_sibling_pipe_opts/3)
+    {stdin_from_sibling, ReadFd::integer()}                 // Graph-internal: use this
+                                                            // pre-opened read-end as stdin
+                                                            // instead of creating a new pipe
 
   Device  = close | null | stderr | stdout | File::string() | {append, File::string()}
 
-  Reply = ok                    |   // For kill/stop commands
-    {pid, OsPid}                |   // For run command
-    {ok, [OsPid]}               |   // For list command
-    {ok, Int}                   |   // For debug command
-    {ok, ReadFd, WriteFd}       |   // For open_pipe command
-    {error, Reason}             |
-    {pid_stats, OsPid, WallMs, HaveRusage, UtimeUs, StimeUs, MaxrssKb} | // Sent just before
-                                     // the exit_status below, only if `stats` was requested
+  Reply = ok                      | // For kill/stop commands
+    {pid, OsPid}                  | // For run command
+    {ok, [OsPid]}                 | // For list command
+    {ok, Int}                     | // For debug command
+    {ok, ReadFd, WriteFd}         | // For open_pipe command
+    {error, Reason}               |
+    {pid_stats, OsPid, WallMs,
+      HaveRusage, UtimeUs,
+      StimeUs, MaxrssKb}          | // Sent just before
+                                    // the exit_status below, only if `stats` was requested
     {exit_status, OsPid, Status}    // OsPid terminated with Status
 
   Reason = atom() | string()
@@ -145,39 +146,6 @@ static void consume_sibling_pipe_fds(const CmdOptions& po)
   for (int i = STDOUT_FILENO; i <= STDERR_FILENO; ++i)
     for (const auto& writer : po.sibling_stdin_writes(i))
       g_pending_pipe_fds.erase(writer.second);
-}
-
-// Appends data to path and returns 0, or the errno of the failing call. The file
-// is opened for each call and closed before returning. A cached fd would keep
-// writing to the old inode after the file was deleted or replaced, and would hold
-// one fd per path until the port exits.
-static int append_file_chunk(const std::string& path, const std::string& data)
-{
-  if (path.empty())
-    return ENOENT;
-
-  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-  if (fd < 0)
-    return errno;
-
-  const char* buf = data.data();
-  ssize_t remaining = static_cast<ssize_t>(data.size());
-  int err = 0;
-
-  while (remaining > 0) {
-    ssize_t n = write(fd, buf, static_cast<size_t>(remaining));
-    if (n < 0) {
-      if (errno == EINTR)
-        continue;
-      err = errno;
-      break;
-    }
-    buf += n;
-    remaining -= n;
-  }
-
-  close(fd);
-  return err;
 }
 
 //-----------------------------------------------------------------------------
@@ -485,8 +453,8 @@ bool process_command(bool is_err)
     return false;
   }
 
-  enum CmdTypeT        {  MANAGE,  RUN,  STOP,  KILL,  LIST,  SHUTDOWN,  STDIN,  DEBUG,  WINSZ,  PTY_OPTS,  WRITE_FILE,  OPEN_PIPE,  CLOSE_PIPE  } cmd;
-  const char* cmds[] = { "manage","run","stop","kill","list","shutdown","stdin","debug","winsz","pty_opts","write_file","open_pipe","close_pipe" };
+  enum CmdTypeT        {  MANAGE,  RUN,  STOP,  KILL,  LIST,  SHUTDOWN,  STDIN,  DEBUG,  WINSZ,  PTY_OPTS,  OPEN_PIPE,  CLOSE_PIPE  } cmd;
+  const char* cmds[] = { "manage","run","stop","kill","list","shutdown","stdin","debug","winsz","pty_opts","open_pipe","close_pipe" };
 
   /* Determine the command */
   if ((int)(cmd = (CmdTypeT) eis.decodeAtomIndex(cmds, command)) < 0) {
@@ -772,23 +740,6 @@ bool process_command(bool is_err)
       int old = debug;
       debug   = level;
       send_ok(transId, old);
-      break;
-    }
-    case WRITE_FILE: {
-      // {write_file, Path::string()|binary(), Data::binary()}
-      std::string path;
-      std::string data;
-      if (arity != 3 || eis.decodeStringOrBinary(path) < 0 || eis.decodeBinary(data) < 0) {
-        send_error_str(transId, true, "badarg");
-        break;
-      }
-
-      // Reply to Erlang, so write_file/2 returns only after the data is written.
-      if (int err = append_file_chunk(path, data); err == 0)
-        send_ok(transId, -1);
-      else
-        send_error_str(transId, false, "write_file failed for '%s': %s",
-                       path.c_str(), strerror(err));
       break;
     }
     case OPEN_PIPE: {

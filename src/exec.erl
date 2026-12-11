@@ -67,7 +67,7 @@ versa.
   run_graph/2,
   run_container/1,
   run_link/2, run_link/3,
-  write_file/2, open_pipe/0, close_pipe/1,
+  open_pipe/0, close_pipe/1,
   manage/2, send/2, winsz/3, pty_opts/2,
   which_children/0, kill/2,       setpgid/2, stop/1, stop_and_wait/2,
   ospid/1, pid/1,   status/1,     signal/1,  signal_to_int/1, debug/1
@@ -873,12 +873,6 @@ send(OsPid, Data)
   when (is_integer(OsPid) orelse is_pid(OsPid)),
        (is_binary(Data)   orelse Data =:= eof) ->
   gen_server:call(?MODULE, {port, {send, OsPid, Data}}).
-
-%%-------------------------------------------------------------------------
--doc "Append binary data to a file via the port process.".
--spec write_file(Path :: string() | binary(), Data :: binary()) -> ok | {error, term()}.
-write_file(Path, Data) when (is_list(Path) orelse is_binary(Path)), is_binary(Data) ->
-  gen_server:call(?MODULE, {port, {write_file, Path, Data}}).
 
 %%-------------------------------------------------------------------------
 -doc """
@@ -1696,9 +1690,6 @@ is_port_command({send, Pid, Data}, _Pid, _State)
 is_port_command({send, OsPid, Data}, _Pid, _State)
     when is_integer(OsPid), is_binary(Data) orelse Data =:= eof ->
   {ok, {stdin, OsPid, Data}};
-is_port_command({write_file, Path, Data}, _Pid, _State)
-    when (is_list(Path) orelse is_binary(Path)), is_binary(Data) ->
-  {ok, {write_file, Path, Data}, undefined, undefined, []};
 is_port_command({open_pipe}, _Pid, _State) ->
   {ok, {open_pipe}, undefined, undefined, []};
 is_port_command({close_pipe, Fd}, _Pid, _State) when is_integer(Fd) ->
