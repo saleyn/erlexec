@@ -21,7 +21,7 @@ docker_pgid_test_() ->
   ]}.
 
 start_exec() ->
-  case exec:start([{debug, 1}]) of  % debug=1 enables DEBUG output
+  case exec:start([]) of
     {ok, Pid} -> Pid;
     {error, {already_started, Pid}} -> Pid
   end.
