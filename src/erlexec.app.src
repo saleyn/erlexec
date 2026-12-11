@@ -1,6 +1,6 @@
 {application,erlexec, [
   {description,"OS Process Manager"},
-  {vsn,"2.6.8"},
+  {vsn,"2.7.0"},
   {id,"erlexec"},
   {modules,[]},
   {registered,[exec]},
@@ -9,8 +9,8 @@
   {env,[]},
   {exclude_paths,["priv"]},
   {licenses,["BSD-2-Clause"]},
-  {links,[{"GitHub","https://github.com/saleyn/erlexec"}]},
-  {files,    [
+  {links,   [{"GitHub","https://github.com/saleyn/erlexec"}]},
+  {files,   [
     "src", "include", "c_src", "Makefile", "rebar.config", "rebar.lock",
     "README.md", "LICENSE", "assets", "guides"
   ]}
