@@ -366,8 +366,11 @@ int main(int argc, char* argv[])
           int(fdhandler.size()),
           int(timeout.millisec()));
     int cnt = fdhandler.wait_for_event(timeout);
+    // Save errno before fanout_flush_all(): its write() to a full pipe sets
+    // EAGAIN, which would hide an EINTR from the wait and end the port.
+    int wait_errno = errno;
     fanout_flush_all();
-    int interrupted = (cnt < 0 && errno == EINTR);
+    int interrupted = (cnt < 0 && wait_errno == EINTR);
     // Note that the process will not be interrupted while outside of pselectx()
 
     DEBUG(debug > 2, "Select got %d events%s",
@@ -381,12 +384,12 @@ int main(int argc, char* argv[])
       }
       continue;
     } else if (cnt < 0) {
-      if (errno == EBADF) {
+      if (wait_errno == EBADF) {
         DEBUG(debug, "Error EBADF(9) in select: %s (terminated=%d)",
-            strerror(errno), terminated);
+            strerror(wait_errno), terminated);
         continue;
       }
-      DEBUG(true, "Error %d in select: %s", errno, strerror(errno));
+      DEBUG(true, "Error %d in select: %s", wait_errno, strerror(wait_errno));
       terminated = true;
       break;
     }
