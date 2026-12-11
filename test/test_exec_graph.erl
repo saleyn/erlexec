@@ -57,6 +57,8 @@ graph_test_() ->
                      {timeout, 10, ?_test(test_run_graph_level_timeout_kills_all())}},
                  {"graph-level timeout does not fire when graph finishes in time",
                      ?_test(test_run_graph_level_timeout_no_premature_fire())},
+                 {"graph-level timeout escalates to SIGKILL for tasks ignoring SIGTERM",
+                     {timeout, 30, ?_test(test_run_graph_level_timeout_escalates_to_kill())}},
                  {"graph worker ignores unexpected messages",
                      {timeout, 20, ?_test(test_run_graph_ignores_unexpected_message())}},
                  {"async graph start failure returns error instead of hanging",
@@ -552,6 +554,47 @@ test_run_graph_ignores_unexpected_message() ->
             ?assertEqual(normal, Reason)
     after 10000 ->
         erlang:error(graph_did_not_finish)
+    end.
+
+%% Regression: a graph-level timeout only sent SIGTERM to the tasks. A task that
+%% ignores SIGTERM kept running after the graph had returned {timeout, graph}. The
+%% graph must escalate to SIGKILL, the same way exec:stop/1 does.
+test_run_graph_level_timeout_escalates_to_kill() ->
+    PidFile = "/tmp/erlexec_graph_timeout_" ++
+        integer_to_list(erlang:unique_integer([positive])) ++ ".pid",
+    Script = "echo $$ > " ++ PidFile ++ "; trap '' TERM; while true; do sleep 1; done",
+    Graph = [#{id => a, cmd => ["/bin/sh", "-c", Script]}],
+    try
+        R = exec:run_graph(Graph, #{run_options => [sync, stdout], timeout => 1000}),
+        ?assertMatch({error, [{timeout, graph} | _]}, R),
+        Pid = wait_for_pidfile(PidFile, 50),
+        ?assert(wait_until_dead(Pid, 200),
+                {task_survived_graph_timeout, Pid})
+    after
+        _ = file:delete(PidFile)
+    end.
+
+wait_for_pidfile(_PidFile, 0) ->
+    erlang:error(pidfile_not_written);
+wait_for_pidfile(PidFile, N) ->
+    case file:read_file(PidFile) of
+        {ok, Bin} when byte_size(Bin) > 0 ->
+            binary_to_integer(string:trim(Bin));
+        _ ->
+            timer:sleep(20),
+            wait_for_pidfile(PidFile, N - 1)
+    end.
+
+%% Polls `kill -0` (about 100 ms per try) until the process is gone.
+wait_until_dead(_Pid, 0) ->
+    false;
+wait_until_dead(Pid, N) ->
+    case os:cmd("kill -0 " ++ integer_to_list(Pid) ++ " 2>/dev/null; echo $?") of
+        "0\n" ->
+            timer:sleep(100),
+            wait_until_dead(Pid, N - 1);
+        _ ->
+            true
     end.
 
 %% A graph-level timeout generous enough to cover the graph's actual run time must

@@ -458,12 +458,12 @@ native_loop_dispatch(Msg, State0) ->
       State0
   end.
 
-%% Kill every still-running task in the graph (SIGTERM; same first-attempt signal used by
-%% stop_child's escalation for ordinary exec:stop/1 requests). Mirrors the existing
-%% spawn-failure cleanup loop in start_native_processes/7, just SIGTERM instead of SIGKILL.
+%% Stop every still-running task in the graph. exec:stop/1 sends SIGTERM and then
+%% escalates to SIGKILL after kill_timeout, so a task that ignores SIGTERM does not
+%% outlive the graph.
 kill_all_graph_tasks(#{proc_map := ProcMap}) ->
   lists:foreach(
-    fun(#{ospid := OsPid}) -> _ = exec:kill(OsPid, 15) end,
+    fun(#{ospid := OsPid}) -> _ = exec:stop(OsPid) end,
     maps:values(ProcMap)).
 
 handle_native_stream(Stream, OsPid, Data, State0) ->
