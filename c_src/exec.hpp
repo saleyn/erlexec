@@ -679,6 +679,8 @@ bool    set_pty_opt(struct termios* tio, const std::string& key, int value);
 bool    set_cloexec_flag(int fd, bool value);
 bool    process_pid_input(CmdInfo& ci);
 void    process_pid_output(CmdInfo& ci, int stream_id, int maxsize = 4096);
+void    fanout_register_writes(FdHandler& fdhandler);
+void    fanout_flush_all();
 int     send_ok(int transId, long value = -1);
 int     send_pid(int transId, pid_t pid, bool group_failed = false);
 int     send_pid_status_term(const PidStatusT& stat);

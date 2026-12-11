@@ -53,11 +53,16 @@ int ptsname_r(int fd, char* buf, size_t buflen) {
 //-----------------------------------------------------------------------------
 // CmdInfo
 //-----------------------------------------------------------------------------
+static bool fanout_backlogged(const std::vector<int>& fds);
+
 #if !FD_HANDLER_INDEXED
 void CmdInfo::include_stream_fd(FdHandler &fdhandler)
 {
   for (int i=STDIN_FILENO; i <= STDERR_FILENO; i++) {
     if (stream_fd[i] < 0 || (i == STDIN_FILENO && stdin_wr_pos <= 0 && stdin_queue.empty()))
+      continue;
+    // Backpressure: leave this output unread while a destination is backed up.
+    if (i != STDIN_FILENO && fanout_backlogged(fanout_fds[i]))
       continue;
 
     DEBUG(debug > 2, "Pid %d adding %s available notification (fd=%d, pos=%d)",
@@ -93,6 +98,10 @@ void CmdInfo::include_stream_fd(FdHandler &fdhandler)
     poll_fd_idx[i] = -1;
 
     if (stream_fd[i] < 0 || (i == STDIN_FILENO && stdin_wr_pos <= 0 && stdin_queue.empty()))
+      continue;
+
+    // Backpressure: leave this output unread while a destination is backed up.
+    if (i != STDIN_FILENO && fanout_backlogged(fanout_fds[i]))
       continue;
 
     DEBUG(debug > 2, "Pid %d adding %s available notification (fd=%d, pos=%d)",
@@ -562,6 +571,114 @@ bool process_pid_input(CmdInfo& ci)
 }
 
 //-----------------------------------------------------------------------------
+// Fanout backlog
+//-----------------------------------------------------------------------------
+// Fanout destinations (sibling pipes and extra files) are written without
+// blocking. Bytes that a destination does not accept at once are queued per fd
+// and written when the event loop sees that fd writable. A slow reader therefore
+// no longer blocks the whole port. Once a queue passes FANOUT_HIGH_WATER, the
+// producer's stdout/stderr leaves the poll set, so its own pipe applies
+// backpressure and the queue stops growing.
+struct FanoutQueue {
+  std::string data;     // Queued bytes; data[pos..] has not been written yet
+  size_t      pos = 0;
+};
+
+static std::map<int, FanoutQueue> g_fanout_backlog;
+static std::set<int>               g_fanout_closing;  // Closed when their queue drains
+static const size_t                FANOUT_HIGH_WATER = 1024 * 1024;
+
+// Writes buf to a fanout fd without blocking. Bytes the fd does not accept are
+// queued behind any data already queued for it, which keeps the order.
+static void fanout_write(int fd, const char* buf, size_t n)
+{
+  auto it = g_fanout_backlog.find(fd);
+  if (it == g_fanout_backlog.end()) {
+    ssize_t w;
+    do
+      w = write(fd, buf, n);
+    while (w < 0 && errno == EINTR);
+
+    if (w < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+      DEBUG(debug, "Fanout write to fd %d failed, dropping %zu bytes: %s",
+          fd, n, strerror(errno));
+      return;
+    }
+
+    size_t done = w > 0 ? static_cast<size_t>(w) : 0;
+    buf += done;
+    n   -= done;
+    if (n == 0)
+      return;
+    it = g_fanout_backlog.emplace(fd, FanoutQueue()).first;
+  }
+  it->second.data.append(buf, n);
+}
+
+// Writes as much queued data for fd as the fd accepts now. Drops the queue when
+// the reader has gone. Closes fd when its queue is empty and it was marked for
+// closing.
+static void fanout_flush(int fd)
+{
+  auto it = g_fanout_backlog.find(fd);
+  if (it == g_fanout_backlog.end())
+    return;
+
+  FanoutQueue& q = it->second;
+  while (q.pos < q.data.size()) {
+    ssize_t w = write(fd, q.data.data() + q.pos, q.data.size() - q.pos);
+    if (w < 0 && errno == EINTR)
+      continue;
+    if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+      return;
+    if (w < 0) {
+      DEBUG(debug, "Fanout write to fd %d failed, dropping %zu queued bytes: %s",
+          fd, q.data.size() - q.pos, strerror(errno));
+      break;
+    }
+    q.pos += static_cast<size_t>(w);
+  }
+
+  g_fanout_backlog.erase(it);
+  if (g_fanout_closing.erase(fd) > 0) {
+    int f = fd;
+    close_fd_if_open(f);
+  }
+}
+
+// True when a fanout fd of this stream has more queued data than the high-water
+// mark allows.
+static bool fanout_backlogged(const std::vector<int>& fds)
+{
+  for (int fd : fds) {
+    auto it = g_fanout_backlog.find(fd);
+    if (it != g_fanout_backlog.end() &&
+        it->second.data.size() - it->second.pos > FANOUT_HIGH_WATER)
+      return true;
+  }
+  return false;
+}
+
+// Adds every fd with queued output to the poll set, so the loop wakes up when it
+// becomes writable.
+void fanout_register_writes(FdHandler& fdhandler)
+{
+  for (const auto& entry : g_fanout_backlog)
+    fdhandler.append_write_fd(entry.first);
+}
+
+// Attempts to drain every fanout queue. Called after each wait for events.
+void fanout_flush_all()
+{
+  std::vector<int> fds;
+  fds.reserve(g_fanout_backlog.size());
+  for (const auto& entry : g_fanout_backlog)
+    fds.push_back(entry.first);
+  for (int fd : fds)
+    fanout_flush(fd);
+}
+
+//-----------------------------------------------------------------------------
 void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
 {
   char buf[4096];
@@ -586,24 +703,18 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
           send_ospid_output(ci.cmd_pid, stream_name(stream_id), buf, n);
         }
 
-        // Fanout to additional destination files using write() to the buffered
-        // data. Note: we cannot use splice() for multi-destination fanout
-        // because splice() is destructive (consumes data from the source pipe),
-        // so the first splice would empty the pipe and subsequent destinations
-        // would get nothing.
+        // Fanout to additional destination files and sibling pipes. Note: we
+        // cannot use splice() for multi-destination fanout because splice() is
+        // destructive (consumes data from the source pipe), so the first splice
+        // would empty the pipe and subsequent destinations would get nothing.
         //
-        // SIGPIPE is ignored by the port, so a sibling pipe whose reader has
-        // exited returns EPIPE from write() and is handled below.
+        // fanout_write() never blocks: what a full destination does not accept is
+        // queued and written once the event loop sees it writable. A reader that
+        // has exited is logged, and its output is dropped.
         if (!ci.fanout_fds[stream_id].empty())
           for (int dest_fd : ci.fanout_fds[stream_id]) {
             if (dest_fd < 0) continue;
-            if (write(dest_fd, buf, n) < 0) {
-              if (errno != EPIPE)
-                DEBUG(debug, "Fanout write failed for pid %d's %s to fd %d: %s",
-                    ci.cmd_pid, stream_name(stream_id), dest_fd, strerror(errno));
-            } else {
-              DEBUG(debug > 1, "Wrote %d bytes to fanout fd %d", n, dest_fd);
-            }
+            fanout_write(dest_fd, buf, static_cast<size_t>(n));
           }
 
         if (n < (int)sizeof(buf))
@@ -1575,8 +1686,16 @@ void erase_child(MapChildrenT::iterator& it)
     // lifecycle -- process_pid_output() closes stream_fd on
     // EOF-of-pipe-to-Erlang, which must NOT touch these, since they're separate
     // file destinations, not tied to that pipe.
-    for (int fd : it->second.fanout_fds[i])
-      if (fd >= 0) close_fd_if_open(fd);
+    for (int fd : it->second.fanout_fds[i]) {
+      if (fd < 0)
+        continue;
+      // Queued output must still reach the reader. The fd is closed once its
+      // queue drains (see fanout_flush).
+      if (g_fanout_backlog.count(fd) > 0)
+        g_fanout_closing.insert(fd);
+      else
+        close_fd_if_open(fd);
+    }
   }
 
   children.erase(it);

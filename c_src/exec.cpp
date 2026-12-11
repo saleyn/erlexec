@@ -391,10 +391,14 @@ int main(int argc, char* argv[])
     if (usec_frac < 0.0) usec_frac = 0.0;
     ei::TimeVal timeout(secs, int(usec_frac));
 
+    // Fanout destinations with queued output: wake up when they become writable.
+    fanout_register_writes(fdhandler);
+
     DEBUG(debug > 2, "Selecting fds=%d (sleep=%dms)\r\n",
           int(fdhandler.size()),
           int(timeout.millisec()));
     int cnt = fdhandler.wait_for_event(timeout);
+    fanout_flush_all();
     int interrupted = (cnt < 0 && errno == EINTR);
     // Note that the process will not be interrupted while outside of pselectx()
 
@@ -803,6 +807,10 @@ bool process_command(bool is_err)
         send_error_str(transId, false, "%s", err.c_str());
         break;
       }
+      // Only the port writes to the write end, and it never blocks: a full pipe
+      // queues the output (see fanout_write in exec_impl.cpp). The read end stays
+      // blocking for the consumer child.
+      fcntl(fds[1], F_SETFL, fcntl(fds[1], F_GETFL) | O_NONBLOCK);
       g_pending_pipe_fds.insert(fds[0]);
       g_pending_pipe_fds.insert(fds[1]);
       eis.reset();

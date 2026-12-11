@@ -57,6 +57,10 @@ graph_test_() ->
                      {timeout, 10, ?_test(test_run_graph_level_timeout_kills_all())}},
                  {"graph-level timeout does not fire when graph finishes in time",
                      ?_test(test_run_graph_level_timeout_no_premature_fire())},
+                 {"slow sibling consumer receives every byte",
+                     {timeout, 30, ?_test(test_run_graph_slow_sibling_consumer_gets_all_bytes())}},
+                 {"slow sibling consumer does not block the port",
+                     {timeout, 30, ?_test(test_run_graph_slow_sibling_consumer_does_not_block_port())}},
                  {"mixed sibling and sink producer delivers each chunk once",
                      ?_test(test_run_graph_mixed_sibling_and_sink_no_duplicates())},
                  {"failed graph start releases its sibling pipe fds",
@@ -658,6 +662,45 @@ test_run_graph_mixed_sibling_and_sink_no_duplicates() ->
     {ok, Out} = exec:run_graph(Graph, [sync, stdout]),
     Total = lists:sum([byte_size(D) || {stdout, Ds} <- Out, D <- Ds]),
     ?assertEqual(8, Total).
+
+%% A slow consumer of a fanned-out sibling stream must still receive every byte. The
+%% producer writes 2 MB to two consumers. The slow one starts reading only after
+%% 0.5 s, so its pipe fills, and the port has to queue the rest. Each consumer echoes
+%% the full 2 MB.
+test_run_graph_slow_sibling_consumer_gets_all_bytes() ->
+    Graph = [
+        #{id => p, cmd => "head -c 2000000 /dev/zero",
+          stdout => [{to, slow, stdin}, {to, fast, stdin}]},
+        #{id => slow, cmd => "sh -c 'sleep 0.5; cat'", stdin => {from, p, stdout}},
+        #{id => fast, cmd => "cat", stdin => {from, p, stdout}}
+    ],
+    {ok, Out} = exec:run_graph(Graph, [sync, stdout]),
+    Total = lists:sum([byte_size(D) || {stdout, Ds} <- Out, D <- Ds]),
+    ?assertEqual(4000000, Total).
+
+%% A slow sibling consumer must not block the port: an unrelated command started
+%% while the producer is backed up must still finish promptly.
+test_run_graph_slow_sibling_consumer_does_not_block_port() ->
+    Graph = [
+        #{id => p, cmd => "head -c 2000000 /dev/zero",
+          stdout => [{to, slow, stdin}, {to, fast, stdin}]},
+        #{id => slow, cmd => "sh -c 'sleep 1; cat > /dev/null'", stdin => {from, p, stdout}},
+        #{id => fast, cmd => "cat > /dev/null", stdin => {from, p, stdout}}
+    ],
+    {ok, Worker, GraphOsPid} = exec:run_graph(Graph, [monitor]),
+    %% Let the producer fill the slow consumer's pipe first.
+    timer:sleep(300),
+    {Elapsed, R} = timer:tc(fun() -> exec:run(["/bin/echo", "ping"], [sync, stdout]) end),
+    ?assertMatch({ok, _}, R),
+    {ok, Res} = R,
+    ?assertEqual(<<"ping\n">>, iolist_to_binary([D || {stdout, Ds} <- Res, D <- Ds])),
+    ?assert(Elapsed < 500000, {port_blocked_by_slow_consumer, Elapsed}),
+    receive
+        {'DOWN', GraphOsPid, process, Worker, Reason} ->
+            ?assertEqual(normal, Reason)
+    after 15000 ->
+        erlang:error(graph_did_not_finish)
+    end.
 
 %% A graph-level timeout generous enough to cover the graph's actual run time must
 %% not fire -- the graph should complete normally.
