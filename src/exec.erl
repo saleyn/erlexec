@@ -1124,21 +1124,21 @@ init([Options]) ->
   Args0 = lists:foldl(
     fun
       (Opt, Acc) when is_atom(Opt) ->
-        [" -"++atom_to_list(Opt)++" " | Acc];
+        [["-"++atom_to_list(Opt)] | Acc];
       ({Opt, I}, Acc) when is_atom(I) ->
-        [" -"++atom_to_list(Opt)++" "++atom_to_list(I) | Acc];
+        [["-"++atom_to_list(Opt), atom_to_list(I)] | Acc];
       ({Opt, I}, Acc) when is_list(I), I /= ""; is_binary(I), I /= <<"">> ->
-        [" -"++atom_to_list(Opt)++" "++to_list(I) | Acc];
+        [["-"++atom_to_list(Opt), to_list(I)] | Acc];
       ({Opt, I}, Acc) when is_integer(I) ->
-        [" -"++atom_to_list(Opt)++" "++integer_to_list(I) | Acc];
+        [["-"++atom_to_list(Opt), integer_to_list(I)] | Acc];
       (_, Acc) -> Acc
     end, [], Opts),
   Exe0  = case proplists:get_value(portexe, Options, noportexe) of
     noportexe -> default(portexe);
     UserExe   -> to_list(UserExe)
   end,
-  Exe1  = ?FMT("~p", [Exe0]),
-  Args  = lists:flatten(Args0),
+  % Each element of Args is one argv entry, so no shell is needed to split them.
+  Args  = lists:append(Args0),
   Users = case proplists:get_value(limit_users, Options, default(limit_users)) of
     [] -> [];
     L  -> [to_list(I) || I <- L]
@@ -1147,16 +1147,17 @@ init([Options]) ->
   Debug = proplists:get_value(verbose,     Options, default(verbose)),
   Root  = proplists:get_value(root,        Options, default(root)),
   Caps  = case proplists:get_value(capabilities, Options, default(capabilities)) of
-    all -> " -cap all";
-    []  -> "";
+    all -> ["-cap", "all"];
+    []  -> [];
     CapList when is_list(CapList) ->
       CL = exec_util:validate_capabilities(CapList),
-      " -cap " ++ lists:flatten(lists:join(",", [atom_to_list(C) || C <- CL]))
+      ["-cap", lists:flatten(lists:join(",", [atom_to_list(C) || C <- CL]))]
   end,
+  % The valgrind command may hold several words, such as the tool options.
   Valgr = case proplists:get_value(valgrind, Options) of
-    true                  -> default(valgrind);
-    Vg when is_list(Vg)   -> Vg ++ " ";
-    Vg when is_binary(Vg) -> binary_to_list(Vg) ++ " ";
+    true                  -> string:lexemes(default(valgrind), " ");
+    Vg when is_list(Vg)   -> string:lexemes(Vg, " ");
+    Vg when is_binary(Vg) -> string:lexemes(binary_to_list(Vg), " ");
     undefined             -> []
   end,
   Env   = case proplists:get_value(env, Options) of
@@ -1168,13 +1169,14 @@ init([Options]) ->
   {SUID,NeedSudo} = is_suid_and_root_owner(Exe0),
   EffUsr = os:getenv("USER"),
   IsRoot = EffUsr =:= "root",
-  Exe =
+  % The full command as argv: [Program | Arguments].
+  Argv =
     if
       not Root ->
-        Valgr++Exe1++Args++Caps;
+        Valgr ++ [Exe0] ++ Args ++ Caps;
       Root, IsRoot, User/=undefined, User/="", ((SUID     andalso Users/=[]) orelse
                                                 (not SUID andalso Users==[])) ->
-        Valgr++Exe1++Args++Caps;
+        Valgr ++ [Exe0] ++ Args ++ Caps;
       %Root, not IsRoot, NeedSudo, User/=undefined, User/="" ->
       % Asked to enable root, but running as non-root, and have no SUID: use sudo.
       %    lists:append(["/usr/bin/sudo -u ", to_list(User), " ", Exe1, Args, Caps]);
@@ -1183,10 +1185,13 @@ init([Options]) ->
                                                   andalso User/=root
                                                   andalso User/="root")) ->
         % Asked to enable root, but running as non-root, and have SUID: use sudo.
-        lists:append(["/usr/bin/sudo ", Valgr, Exe1, Args, Caps]);
+        ["/usr/bin/sudo"] ++ Valgr ++ [Exe0] ++ Args ++ Caps;
       true ->
-        Valgr++Exe1++Args++Caps
+        Valgr ++ [Exe0] ++ Args ++ Caps
     end,
+  [Prog | ProgArgs] = Argv,
+  % Only for messages: the command as a single line.
+  Exe = string:join(Argv, " "),
   debug(Debug, "exec: ~s~sport program: ~s\n~s",
     [
       if SUID -> "[SUID] "; true -> "" end,
@@ -1195,8 +1200,8 @@ init([Options]) ->
       if Env =/= [] -> "  env: "++?FMT("~p", Env)++"\n"; true -> "" end
     ]),
   try
-    PortOpts = Env ++ [binary, exit_status, {packet, 2}, hide],
-    Port = erlang:open_port({spawn, Exe}, PortOpts),
+    PortOpts = Env ++ [{args, ProgArgs}, binary, exit_status, {packet, 2}, hide],
+    Port = erlang:open_port({spawn_executable, Prog}, PortOpts),
     receive
       {Port, {exit_status, Status}} ->
         {stop, {port_exited_with_status, Status}}
