@@ -498,6 +498,7 @@ bool process_command(bool is_err)
       // Report the group outcome for a managed kill_group process (issue #218).
       managed.first->second.notify_grp_exit = po.notify_group_exit();
       arm_run_deadline(realpid, managed.first->second);
+      watch_managed_exit(realpid, managed.first->second);
       mark_child_sync(realpid);
       sigprocmask(SIG_UNBLOCK, &sigchld_mask, NULL);
 
@@ -1003,6 +1004,9 @@ int finalize()
     now.now();
     if (!children.empty() || !exited_children.empty()) {
       bool term = false;
+      // At shutdown every child is checked directly: the pidfds of managed
+      // processes are not watched by the loop below.
+      sweep_children(now);
       check_children(now, term, pipe_valid);
     }
 
@@ -1056,10 +1060,8 @@ int finalize()
       // Report the exits and escalate group cleanup now, so that the wait ends as soon as
       // the last child is gone instead of running until the whole deadline.
       TimeVal reaped(TimeVal::NOW);
-      if (g_sigchld_lost) {
-        g_sigchld_lost = 0;
-        sweep_children(reaped);
-      }
+      g_sigchld_lost = 0;
+      sweep_children(reaped);
       bool term = false;
       check_children(reaped, term, pipe_valid);
       if (children.empty())

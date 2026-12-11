@@ -11,6 +11,9 @@
 #include <ctype.h>
 #include <queue>
 #include <unordered_map>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #ifdef __APPLE__
 #include <libproc.h>
 #include <sys/proc.h>
@@ -249,6 +252,8 @@ int read_sigchld(pid_t& child)
 //-----------------------------------------------------------------------------
 // Process queued SIGCHLD events
 //-----------------------------------------------------------------------------
+static void reap_other_exited_children(int max_reaps);
+
 bool process_sigchld()
 {
   // Got SIGCHLD event - process all available signals to prevent buffer overflow
@@ -259,19 +264,47 @@ bool process_sigchld()
 
   while ((n = read_sigchld(child)) > 0) {
     check_child_exit(child);
-    processed++;
     // Prevent infinite loop in case of corrupted pipe data
-    if (processed > max_signals) {
+    if (++processed > max_signals) {
       DEBUG(debug, "Warning: processed %d SIGCHLD signals in one batch, breaking to prevent infinite loop", processed);
       break;
     }
   }
 
-  if (processed > 0) {
+  if (processed > 0)
     DEBUG(debug > 1, "Processed %d SIGCHLD signals from pipe", processed);
-  }
 
-  return n > 0 || (n < 0 && errno == EAGAIN);
+  auto pipe_ok = n > 0 || (n < 0 && errno == EAGAIN);
+  reap_other_exited_children(max_signals);
+  return pipe_ok;
+}
+
+//-----------------------------------------------------------------------------
+// SIGCHLD is not queued: children that exit together may raise one signal that
+// carries only one of their pids. Find every other child that has exited, and
+// record it as its own SIGCHLD would have. WNOWAIT leaves the zombie in place,
+// so check_child_exit() still reaps it (with its rusage).
+//-----------------------------------------------------------------------------
+static void reap_other_exited_children(int max_reaps)
+{
+#ifdef WNOWAIT
+  pid_t last = 0;
+  for (int i = 0; i < max_reaps; ++i) {
+    siginfo_t si{};
+    int rc;
+    while ((rc = waitid(P_ALL, 0, &si, WEXITED | WNOHANG | WNOWAIT)) < 0 && errno == EINTR);
+    if (rc < 0 || si.si_pid == 0)
+      break;
+    // check_child_exit() did not reap it: stop rather than loop on it.
+    if (si.si_pid == last)
+      break;
+    last = si.si_pid;
+    check_child_exit(si.si_pid);
+  }
+#else
+  (void)max_reaps;
+  g_sigchld_lost = 1;
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -733,8 +766,12 @@ static bool fanout_backlogged(const std::vector<int>& fds)
   return false;
 }
 
+static void on_managed_exit(pid_t pid, CmdInfo& ci);
+static void close_managed_pidfd(CmdInfo& ci);
+
 // Handles an fd that the loop reported ready. A fanout destination is flushed.
-// Any other fd is passed to the child that owns it.
+// Any other fd is passed to the child that owns it: a managed process's pidfd,
+// or one of its streams.
 void dispatch_ready_fd(int fd)
 {
   if (g_fanout_backlog.count(fd) > 0) {
@@ -747,6 +784,10 @@ void dispatch_ready_fd(int fd)
   auto it = children.find(owner->second);
   if (it == children.end())
     return;
+  if (fd == it->second.m_pidfd) {
+    on_managed_exit(it->first, it->second);
+    return;
+  }
   it->second.process_stream_fd(fd);
   mark_child_sync(it->first);
 }
@@ -1753,6 +1794,7 @@ void close_stdin(CmdInfo& ci)
 void erase_child(MapChildrenT::iterator& it)
 {
   it->second.unwatch_all();
+  close_managed_pidfd(it->second);
   // Use safe close to prevent double-close vulnerabilities
   for (int i=STDIN_FILENO; i<=STDERR_FILENO; i++) {
     if (it->second.stream_fd[i] >= 0) {
@@ -1972,22 +2014,26 @@ static bool group_has_live_members(pid_t pgid)
 }
 
 //-----------------------------------------------------------------------------
-static int fire_due_child_timers(const TimeVal& now, bool& isTerminated);
+static int fire_due_child_timers(const TimeVal& now, bool& is_terminated);
 
-int check_children(const TimeVal& now, bool& isTerminated, bool notify)
+int check_children(const TimeVal& now, bool& is_terminated, bool notify)
 {
   DEBUG(debug > 2, "Checking %ld running children (exited count=%ld)",
       children.size(), exited_children.size());
 
-  for (auto it=children.begin(), end=children.end(); !isTerminated && it != end; ++it)
-    check_child(now, it->first, it->second);
+  // Children are not scanned here. Exits of our own children arrive through
+  // SIGCHLD (and sweep_children() after a lost signal), and managed processes
+  // are watched through a pidfd or a MANAGED_POLL timer. Fire due timers first,
+  // so that an exit found by a timer is reported below in this same call.
+  if (fire_due_child_timers(now, is_terminated) < 0)
+    return -1;
 
   DEBUG(debug > 2, "Checking %ld exited children (notify=%d)",
       exited_children.size(), notify);
 
   // For each process info in the <exited_children> queue deliver it to the Erlang VM
   // and remove it from the managed <children> map.
-  for (auto it=exited_children.begin(); !isTerminated && it!=exited_children.end();)
+  for (auto it=exited_children.begin(); !is_terminated && it!=exited_children.end();)
   {
     auto i = children.find(it->first);
     MapKillPidT::iterator j;
@@ -2041,12 +2087,12 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
       if (notify && i->second.want_stats) {
         int64_t wall_ms = (int64_t)(now.diff(i->second.start_time) * 1000.0);
         if (send_pid_stats_term(it->first, wall_ms, i->second.have_rusage, i->second.last_rusage) < 0) {
-          isTerminated = 1;
+          is_terminated = 1;
           return -1;
         }
       }
       if (notify && send_pid_status_term(ps) < 0) {
-        isTerminated = 1;
+        is_terminated = 1;
         return -1;
       }
       // Don't erase the child yet if group cleanup is in progress. The SIGKILL
@@ -2071,7 +2117,7 @@ int check_children(const TimeVal& now, bool& isTerminated, bool notify)
     it = exited_children.erase(it);
   }
 
-  return fire_due_child_timers(now, isTerminated);
+  return fire_due_child_timers(now, is_terminated);
 }
 
 //-----------------------------------------------------------------------------
@@ -2396,6 +2442,57 @@ void arm_run_deadline(pid_t pid, CmdInfo& ci)
     arm_child_timer(pid, ChildTimer::RUN_DEADLINE, ci.run_deadline);
 }
 
+//-----------------------------------------------------------------------------
+static void arm_managed_poll(pid_t pid)
+{
+  TimeVal now(TimeVal::NOW);
+  arm_child_timer(pid, ChildTimer::MANAGED_POLL,
+      TimeVal(now, 0, CHECK_CHILDREN_INTERVAL_USEC));
+}
+
+void watch_managed_exit(pid_t pid, CmdInfo& ci)
+{
+  if (ci.m_pidfd >= 0)
+    return;
+#if defined(__linux__) && defined(SYS_pidfd_open)
+  // A pidfd is close-on-exec, and it becomes readable when the process exits.
+  int fd = int(syscall(SYS_pidfd_open, pid, 0));
+  if (fd >= 0) {
+    ci.m_pidfd = fd;
+    g_fd_owner[fd] = pid;
+    g_event_fds.watch(fd, WATCH_READ);
+    return;
+  }
+  DEBUG(debug, "Pid %d: pidfd_open failed (%s), polling for its exit",
+      pid, strerror(errno));
+#endif
+  arm_managed_poll(pid);
+}
+
+// Unwatches and closes the pidfd of a managed process, if it has one.
+static void close_managed_pidfd(CmdInfo& ci)
+{
+  if (ci.m_pidfd < 0)
+    return;
+  g_event_fds.unwatch(ci.m_pidfd);
+  g_fd_owner.erase(ci.m_pidfd);
+  close(ci.m_pidfd);
+  ci.m_pidfd = -1;
+}
+
+// The pidfd of a managed process became readable: the process has exited.
+static void on_managed_exit(pid_t pid, CmdInfo& ci)
+{
+  // The pidfd stays readable from now on, so stop watching it.
+  close_managed_pidfd(ci);
+  TimeVal now(TimeVal::NOW);
+  check_child(now, pid, ci);
+  // A zombie that its parent has not reaped yet still answers kill(pid, 0), so
+  // poll it until it is gone.
+  if (exited_children.find(pid) == exited_children.end())
+    arm_managed_poll(pid);
+}
+
 double next_child_timer_wait(const TimeVal& now)
 {
   if (g_child_timers.empty())
@@ -2404,7 +2501,7 @@ double next_child_timer_wait(const TimeVal& now)
 }
 
 // Runs every timer that is due. Returns -1 when the port must terminate.
-static int fire_due_child_timers(const TimeVal& now, bool& isTerminated)
+static int fire_due_child_timers(const TimeVal& now, bool& is_terminated)
 {
   int64_t now_us = now.microsec();
 
@@ -2436,13 +2533,24 @@ static int fire_due_child_timers(const TimeVal& now, bool& isTerminated)
           check_group_cleanup_escalation(now, e.pid, cmd);
           int r = service_group_cleanup(now, it);
           if (r < 0) {
-            isTerminated = true;
+            is_terminated = true;
             return -1;
           }
           // Group members that are not our children produce no SIGCHLD, so
           // their exit is only seen by polling while cleanup is pending.
           if (r == 0)
             arm_child_timer(e.pid, ChildTimer::GROUP_POLL,
+                TimeVal(now, 0, CHECK_CHILDREN_INTERVAL_USEC));
+        }
+        break;
+      case ChildTimer::MANAGED_POLL:
+        // Stop polling once the exit is recorded or already reported (a leader
+        // kept for group cleanup has grp_clean_sigterm set).
+        if (cmd.managed && !cmd.grp_clean_sigterm &&
+            exited_children.find(e.pid) == exited_children.end()) {
+          check_child(now, e.pid, cmd);
+          if (exited_children.find(e.pid) == exited_children.end())
+            arm_child_timer(e.pid, ChildTimer::MANAGED_POLL,
                 TimeVal(now, 0, CHECK_CHILDREN_INTERVAL_USEC));
         }
         break;

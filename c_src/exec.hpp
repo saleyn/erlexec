@@ -547,6 +547,7 @@ struct CmdInfo {
   Queue            stdin_queue;
   bool             eof_arrived    = false;
   std::vector<std::pair<int,int>> m_watched;   // (fd, FdWatch) registered in g_event_fds
+  int              m_pidfd        = -1;         // pidfd of a managed process, readable when it exits
 
   // delete default constructor, copy-ctor and assignment operator
   CmdInfo() = delete;
@@ -705,10 +706,14 @@ int     check_children(const TimeVal& now, bool& isTerminated, bool notify = tru
 void    check_child(const TimeVal& now, pid_t pid, CmdInfo& cmd);
 void    sweep_children(const TimeVal& now);
 
-// Child timers (deadlines, run timeout, group-cleanup polling). See exec_impl.cpp.
-enum class ChildTimer { DEADLINE, RUN_DEADLINE, GROUP_POLL };
+// Child timers (deadlines, run timeout, group-cleanup polling, and exit polling
+// of managed processes). See exec_impl.cpp.
+enum class ChildTimer { DEADLINE, RUN_DEADLINE, GROUP_POLL, MANAGED_POLL };
 void    arm_child_timer(pid_t pid, ChildTimer kind, const TimeVal& when);
 void    arm_run_deadline(pid_t pid, CmdInfo& ci);
+// A managed process is not our child and sends no SIGCHLD: watch its exit with a
+// pidfd where available, else poll it with a MANAGED_POLL timer.
+void    watch_managed_exit(pid_t pid, CmdInfo& ci);
 double  next_child_timer_wait(const TimeVal& now);   // seconds to the next timer, or -1
 void    close_stdin(CmdInfo& ci);
 void    stop_child(pid_t pid, int transId, const TimeVal& now);
