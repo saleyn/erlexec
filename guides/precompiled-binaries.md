@@ -14,6 +14,12 @@ Precompiled binaries are available for:
 - **macOS ARM64** (Apple Silicon): `macos-aarch64`
 - **Windows x86_64**: `windows-x86_64`
 
+Both Linux targets build in an Ubuntu 22.04 container with glibc 2.35.
+The binaries also run on newer glibc versions, including 2.42, because
+glibc preserves older versions of the symbols they use.
+On systems with an older glibc or a different libc, set `REBUILD_ERLEXEC=1`
+when compiling the dependency to build from source.
+
 ## Automatic Download
 
 When you compile erlexec, the build system automatically attempts to download the precompiled binary for your platform:
