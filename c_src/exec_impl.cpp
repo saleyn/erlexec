@@ -1112,7 +1112,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
     {
       char pts_name_pre[256];
       if (ptsname_r(fdm, pts_name_pre, sizeof(pts_name_pre)) == 0) {
-        fds_pre = open(pts_name_pre, O_RDWR | O_NOCTTY);
+        fds_pre = open(pts_name_pre, O_RDWR | O_NOCTTY | O_CLOEXEC);
         if (fds_pre >= 0) {
           spawn_fds.own(fds_pre);
           if (!op.pty_echo()) {
@@ -1355,7 +1355,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
         DEBUG(true, "ptsname_r(%d) failed: %s", fdm, strerror(errno));
         exit(1);
       }
-      fds = open(pts_name, O_RDWR);
+      fds = open(pts_name, O_RDWR | O_CLOEXEC);
       if (fds < 0) {
         DEBUG(true, "open slave pty %s failed: %s", pts_name, strerror(errno));
         exit(1);

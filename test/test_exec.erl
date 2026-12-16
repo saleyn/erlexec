@@ -196,6 +196,7 @@ exec_test_() ->
       ?tt(test_notify_group_exit()),
       ?tt(test_notify_group_exit_timeout()),
       ?tt(test_pty()),
+      ?tt(test_pty_slave_not_inherited()),
       ?tt(test_pty_echo()),
       ?tt(test_pty_opts()),
       ?tt(test_dynamic_pty_opts()),
@@ -645,6 +646,16 @@ test_pty() ->
   end,
   ok = exec:send(I, <<"exit\n">>),
   ?receivePattern({'DOWN', _, process, P, normal}, 1000).
+
+test_pty_slave_not_inherited() ->
+  % The pty slave is dup2()ed onto the child's stdin, stdout and stderr. The fd it was
+  % opened on must be close-on-exec, so that the command holds the slave on those three
+  % fds only. A command that redirects them away must not keep the pty open.
+  Cmd = "n=0; while [ $n -lt 256 ]; do [ -t $n ] && echo $n; n=$((n + 1)); done; true",
+  {ok, [{stdout, Out}]} =
+    exec:run(["/bin/sh", "-c", Cmd], [stdin, stdout, {stderr, stdout}, pty, sync]),
+  ?assertEqual([<<"0">>, <<"1">>, <<"2">>],
+               binary:split(iolist_to_binary(Out), <<"\r\n">>, [global, trim])).
 
 test_pty_echo() ->
   % without echo
