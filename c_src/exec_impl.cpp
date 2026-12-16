@@ -843,6 +843,12 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
         ci.forget_watch(fd);
         close(fd);
         fd = REDIRECT_CLOSE;
+        // In pty mode the stdin, stdout and stderr slots can share this master fd.
+        // Invalidate every slot that holds it, so erase_child() does not close an
+        // fd that reuses its number.
+        for (int i = STDIN_FILENO; i <= STDERR_FILENO; i++)
+          if (ci.stream_fd[i] == fdc)
+            ci.stream_fd[i] = REDIRECT_CLOSE;
         DEBUG(debug, "Eof reading pid %d's %s, closing fd=%d (%d)",
             ci.cmd_pid, stream_name(stream_id), fdc, ci.stream_fd[stream_id]);
         dead = true;

@@ -199,6 +199,7 @@ exec_test_() ->
       ?tt(test_pty_echo()),
       ?tt(test_pty_opts()),
       ?tt(test_dynamic_pty_opts()),
+      ?tt(test_pty_kill_group_fd_reuse()),
       ?tt(test_pty_group_zero_kill_group())
     ]
   }.
@@ -790,6 +791,41 @@ test_dynamic_pty_opts() ->
   ok = exec:send(I, <<2>>),
   ?receiveBytes({stdout, I, <<"^B">>}, 5000),
   ?receivePattern({'DOWN', I, process, P, {exit_status, 2}}, 5000).
+
+test_pty_kill_group_fd_reuse() ->
+  % Regression test for issue #221: a kill_group child's record is kept after the EOF on
+  % its pty, until its group is cleaned up. The pty master fd closed at the EOF is reused
+  % by the next pty child, so the first record must neither write to that fd nor close it
+  % when it is erased. Needs perl to fork a group member that closes every fd it
+  % inherited; skipped when it is not installed.
+  case os:find_executable("perl") of
+    false ->
+      ok;
+    _ ->
+      % The member ignores SIGHUP and SIGTERM, so the record is kept until the SIGKILL
+      % escalation. It closes all its fds, the pty included, and the leader exits once
+      % they are closed, so the pty is at EOF when the leader's exit is reported.
+      Cmd = "exec perl -MPOSIX -e '"
+            "$SIG{HUP} = $SIG{TERM} = \"IGNORE\"; pipe(R, W); "
+            "unless (fork) { opendir(D, \"/dev/fd\"); "
+            "POSIX::close($_) for grep { /^\\d+$/ && $_ != fileno(W) } readdir(D); "
+            "close(W); sleep 30; exit } "
+            "close(W); <R>'",
+      {ok, P, I} = exec:run(["/bin/sh", "-c", Cmd],
+        [stdin, stdout, monitor, pty, kill_group, notify_group_exit, {kill_timeout, 1}]),
+      ?receivePattern({'DOWN', I, process, P, normal}, 5000),
+      {ok, P2, I2} = exec:run("exec cat", [stdin, stdout, monitor, pty]),
+      % Input sent to the first child must not reach the second child's pty.
+      ok = exec:send(I, <<"first\n">>),
+      ok = exec:send(I2, <<"second\n">>),
+      ?receiveBytes({stdout, I2, <<"second\r\n">>}, 5000),
+      % The group outcome is sent when the first record is erased.
+      ?receivePattern({group_exit, I, _}, 5000),
+      ok = exec:send(I2, <<"ping\n">>),
+      ?receiveBytes({stdout, I2, <<"ping\r\n">>}, 5000),
+      ok = exec:stop(I2),
+      ?receivePattern({'DOWN', I2, process, P2, _}, 5000)
+  end.
 
 test_pty_group_zero_kill_group() ->
   case build_pty_group_zero_harness() of
