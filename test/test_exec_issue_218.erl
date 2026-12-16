@@ -285,7 +285,7 @@ item4_positive() ->
     ok    = gen_server:stop(Mgr, normal, 30000),
     %% Docker containers have slower group cleanup; allow more time for group_exit during shutdown
     ?assert(lists:member(receive_group_exit(G, 5000), [ok, timeout])),
-    ?assertNot(alive(Desc))
+    ?assertEqual(ok, wait_not_alive(Desc, 10000))
   after
     cleanup(PidFile, Desc)
   end.
@@ -441,6 +441,25 @@ alive(OsPid) ->
     ""       -> false;
     [$Z | _] -> false;
     _        -> true
+  end.
+
+% Waits up to Timeout ms for OsPid to stop running. Returns ok, or alive on timeout.
+% Group cleanup can finish after gen_server:stop/3 returns on a slow runner, so a
+% single probe right after the stop can see the process still dying (issue #218).
+wait_not_alive(OsPid, Timeout) ->
+  Deadline = erlang:monotonic_time(millisecond) + Timeout,
+  wait_not_alive_loop(OsPid, Deadline).
+
+wait_not_alive_loop(OsPid, Deadline) ->
+  case alive(OsPid) of
+    false -> ok;
+    true  ->
+      case erlang:monotonic_time(millisecond) >= Deadline of
+        true  -> alive;
+        false ->
+          timer:sleep(100),
+          wait_not_alive_loop(OsPid, Deadline)
+      end
   end.
 
 % Probe through perl rather than the shell: the CI /bin/sh (dash) does not parse
