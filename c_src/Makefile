@@ -160,11 +160,13 @@ COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 # dependency of another project (rebar3 sets REBAR_BARE_COMPILER_OUTPUT_DIR).
 # REBUILD_ERLEXEC or SKIP_PRECOMPILED forces a local source build and never downloads.
 #
-# The Linux binaries are linked against glibc PRECOMPILED_MIN_GLIBC (the limit in
-# .github/workflows/build-precompiled.yaml; keep the two in step). A host with an
-# older glibc, or without glibc (musl), would fail at startup, so it builds from
-# source instead of downloading.
-PRECOMPILED_MIN_GLIBC ?= 2.31
+# The Linux binaries are built against the glibc version in src/erlexec.app.src
+# (precompiled_min_glibc). A host with an older glibc, or without glibc (musl),
+# would fail at startup, so it builds from source instead of downloading.
+PRECOMPILED_MIN_GLIBC ?= $(shell sed -n 's/.*{precompiled_min_glibc, *"\([0-9.]*\)".*/\1/p' $(BASEDIR)/src/erlexec.app.src)
+ifeq ($(PRECOMPILED_MIN_GLIBC),)
+  $(error precompiled_min_glibc not found in $(BASEDIR)/src/erlexec.app.src)
+endif
 ifeq ($(UNAME_SYS),linux)
   LOCAL_GLIBC_VERSION := $(shell getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $$2}')
   # Empty when glibc is absent, getconf/awk/sort -V are missing, or the version is older.

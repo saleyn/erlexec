@@ -1,6 +1,9 @@
 {application,erlexec, [
   {description,"OS Process Manager"},
   {vsn,"2.7.0"},
+  %% Minimum glibc for the Linux precompiled exec-port. Read by c_src/Makefile,
+  %% .github/workflows/build-precompiled.yaml and .github/exec-port.Dockerfile.
+  {precompiled_min_glibc,"2.31"},
   {id,"erlexec"},
   {modules,[]},
   {registered,[exec]},

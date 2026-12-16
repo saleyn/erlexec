@@ -14,8 +14,9 @@ Precompiled binaries are available for:
 - **macOS ARM64** (Apple Silicon): `macos-aarch64`
 - **Windows x86_64**: `windows-x86_64`
 
-Both Linux targets build in an Ubuntu 20.04 container with glibc 2.31 and
-link libstdc++ statically. The binaries need glibc 2.31 or newer, which covers
+Both Linux targets build in an Ubuntu 20.04 container and link libstdc++
+statically. The minimum glibc version is `precompiled_min_glibc` in
+`src/erlexec.app.src`. The binaries need that version or newer, which covers
 Ubuntu 20.04 and later, Debian 11 and later, and RHEL 9 and later. They also
 run on newer glibc versions, because glibc preserves older versions of the
 symbols they use. On systems with an older glibc (such as RHEL 8) or a
@@ -28,7 +29,7 @@ When you compile erlexec, the build system automatically attempts to download th
 
 1. During the build process, the `download-precompiled.sh` script runs
 2. It detects your platform (OS + architecture)
-3. On Linux, the build checks the local glibc. If it is older than 2.31, or the system has no glibc (such as musl), it skips the download and compiles from source
+3. On Linux, the build checks the local glibc. If it is older than `precompiled_min_glibc`, or the system has no glibc (such as musl), it skips the download and compiles from source
 4. If a binary is available in the GitHub release matching the erlexec version, it downloads and extracts it
 5. If the download fails or no binary is available, the build proceeds to compile from source
 

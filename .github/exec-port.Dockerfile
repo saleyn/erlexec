@@ -1,4 +1,5 @@
-# Build on the oldest hexpm/erlang image that publishes OTP 28 for glibc 2.31 (Ubuntu 20.04).
+# Build on the oldest hexpm/erlang image that publishes OTP 28: Ubuntu 20.04, glibc 2.31.
+# GLIBC_MIN must equal precompiled_min_glibc in src/erlexec.app.src; the workflow passes it.
 # OTP 29 has no image on this base. The build only needs erl for the ERL_CXXFLAGS and
 # ERL_LDFLAGS paths and for erl_interface, so OTP 28 is used here.
 # Pin the image index so Docker selects the matching amd64 or arm64 image.
@@ -11,9 +12,12 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends g++ make li
 # Set through the environment: a command-line LDFLAGS would replace the Makefile's own flags.
 ENV LDFLAGS="-static-libstdc++ -static-libgcc"
 
+ARG GLIBC_MIN
+RUN test -n "$GLIBC_MIN" && test "$(getconf GNU_LIBC_VERSION)" = "glibc $GLIBC_MIN"
+
 WORKDIR /build/c_src
 COPY . ./
-RUN test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.31" && make && ../priv/exec-port --whoami
+RUN make && ../priv/exec-port --whoami
 
 FROM scratch
 COPY --from=build /build/priv/exec-port /exec-port

@@ -61,7 +61,10 @@ jobs:
         if: matrix.os == 'linux'
         timeout-minutes: 30
         run: |
+          min=$(sed -n 's/.*{precompiled_min_glibc, *"\([0-9.]*\)".*/\1/p' src/erlexec.app.src)
+          test -n "$min"
           docker build --file .github/exec-port.Dockerfile \
+            --build-arg GLIBC_MIN="$min" \
             --output type=local,dest=priv c_src
           file priv/exec-port
 
@@ -69,7 +72,9 @@ jobs:
         if: matrix.os == 'linux'
         shell: bash
         run: |
-          limit=GLIBC_2.31
+          min=$(sed -n 's/.*{precompiled_min_glibc, *"\([0-9.]*\)".*/\1/p' src/erlexec.app.src)
+          test -n "$min"
+          limit=GLIBC_$min
           max=$(readelf --version-info priv/exec-port |
             grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -n 1)
           echo "Highest required glibc symbol version is $max (limit $limit)"
