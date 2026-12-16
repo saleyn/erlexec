@@ -69,11 +69,19 @@ jobs:
         if: matrix.os == 'linux'
         shell: bash
         run: |
-          limit=GLIBC_2.35
+          limit=GLIBC_2.31
           max=$(readelf --version-info priv/exec-port |
             grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sort -Vu | tail -n 1)
           echo "Highest required glibc symbol version is $max (limit $limit)"
           printf '%s\n' "$max" "$limit" | sort -VC
+          # libstdc++ and libgcc must be linked statically. Read the output into a
+          # variable first: grep -q closing a pipe early would fail readelf under pipefail.
+          needed=$(readelf -d priv/exec-port)
+          if grep -qE 'libstdc\+\+|libgcc_s' <<< "$needed"; then
+            echo "exec-port links libstdc++ or libgcc_s dynamically:"
+            grep -E 'libstdc\+\+|libgcc_s' <<< "$needed"
+            exit 1
+          fi
           priv/exec-port --whoami
 
       - name: Setup build environment (macOS)

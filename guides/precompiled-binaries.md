@@ -14,11 +14,13 @@ Precompiled binaries are available for:
 - **macOS ARM64** (Apple Silicon): `macos-aarch64`
 - **Windows x86_64**: `windows-x86_64`
 
-Both Linux targets build in an Ubuntu 22.04 container with glibc 2.35.
-The binaries also run on newer glibc versions, including 2.42, because
-glibc preserves older versions of the symbols they use.
-On systems with an older glibc or a different libc, set `REBUILD_ERLEXEC=1`
-when compiling the dependency to build from source.
+Both Linux targets build in an Ubuntu 20.04 container with glibc 2.31 and
+link libstdc++ statically. The binaries need glibc 2.31 or newer, which covers
+Ubuntu 20.04 and later, Debian 11 and later, and RHEL 9 and later. They also
+run on newer glibc versions, because glibc preserves older versions of the
+symbols they use. On systems with an older glibc (such as RHEL 8) or a
+different libc, set `REBUILD_ERLEXEC=1` when compiling the dependency to build
+from source.
 
 ## Automatic Download
 
