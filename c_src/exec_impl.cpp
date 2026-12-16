@@ -845,7 +845,12 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
         fd = REDIRECT_CLOSE;
         // In pty mode the stdin, stdout and stderr slots can share this master fd.
         // Invalidate every slot that holds it, so erase_child() does not close an
-        // fd that reuses its number.
+        // fd that reuses its number. If stdin was one of them, drop its queued
+        // input, as close_stdin() does.
+        if (ci.stream_fd[STDIN_FILENO] == fdc) {
+          ci.stdin_wr_pos = 0;
+          ci.stdin_queue.clear();
+        }
         for (int i = STDIN_FILENO; i <= STDERR_FILENO; i++)
           if (ci.stream_fd[i] == fdc)
             ci.stream_fd[i] = REDIRECT_CLOSE;
