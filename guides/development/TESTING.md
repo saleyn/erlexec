@@ -27,8 +27,10 @@ This applies to any command that might not be in standard locations. When in dou
 **Problem**: A group member that has exited but was never reaped (a zombie whose
 parent is alive) is handled differently by the two kernels. macOS can report the
 group as empty (`kill(-pgid, 0)` returns ESRCH) while Linux keeps reporting it
-as alive. A test that checks the group after a member becomes a zombie can pass
-on Linux and fail on macOS.
+as alive (`kill(-pgid, 0)` returns 0). The macOS answer also varies: macOS 27.2.1
+(arm64) returns EPERM for a group whose only member is such a zombie. A test that
+checks the group after a member becomes a zombie can pass on Linux and fail on
+macOS.
 
 **Solution**: Do not rely on a single `kill(-pgid, 0)` probe for group state.
 Use the library's group-exit notification (`notify_group_exit`), which applies
@@ -37,7 +39,7 @@ first probe and any recheck.
 
 **Root cause** (issue #217): after the SIGKILL grace period, `check_children()`
 in `c_src/exec_impl.cpp` re-probed the group with a bare `kill(-pgid, 0)` and
-treated ESRCH as "dead". On macOS that probe returns ESRCH for an unreaped
+treated ESRCH as "dead". On macOS that probe can return ESRCH for an unreaped
 zombie whose parent is still alive, so the recheck reported `{group_exit, GID,
 ok}` instead of `timeout`. The zombie rules had been applied only to the first
 probe.

@@ -1965,8 +1965,9 @@ static std::vector<kinfo_proc> mac_group_procs(pid_t pgid)
 }
 
 // True when group <pgid> still holds a zombie whose parent is alive (not PID 1).
-// Such a zombie has exited but nobody has waited for it. macOS reports ESRCH
-// for it in kill(-pgid, 0), so the group must be treated as alive here.
+// Such a zombie has exited but nobody has waited for it. macOS can report ESRCH
+// for it in kill(-pgid, 0), so the group must be treated as alive here. (macOS
+// 27.2.1 reports EPERM instead, which the callers already count as alive.)
 static bool group_has_unreaped_child(pid_t pgid)
 {
   for (const kinfo_proc& kp : mac_group_procs(pgid))
@@ -2391,7 +2392,7 @@ static int service_group_cleanup(const TimeVal& now, MapChildrenT::iterator& it)
       // Re-check if the group is now dead after killing individual processes.
       // Use the same rules as the probe above: EPERM counts as alive, and an
       // unreaped zombie with a live parent keeps the group alive on macOS,
-      // where kill(-pgid, 0) reports ESRCH for it.
+      // where kill(-pgid, 0) can report ESRCH for it.
       errno = 0;
       int recheck_result = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
       int recheck_errno = errno;
