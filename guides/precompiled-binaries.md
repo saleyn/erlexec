@@ -19,8 +19,8 @@ link libstdc++ statically. The binaries need glibc 2.31 or newer, which covers
 Ubuntu 20.04 and later, Debian 11 and later, and RHEL 9 and later. They also
 run on newer glibc versions, because glibc preserves older versions of the
 symbols they use. On systems with an older glibc (such as RHEL 8) or a
-different libc, set `REBUILD_ERLEXEC=1` when compiling the dependency to build
-from source.
+different libc, the build compiles from source automatically. `REBUILD_ERLEXEC=1`
+forces a source build on any system.
 
 ## Automatic Download
 
@@ -28,8 +28,9 @@ When you compile erlexec, the build system automatically attempts to download th
 
 1. During the build process, the `download-precompiled.sh` script runs
 2. It detects your platform (OS + architecture)
-3. If a binary is available in the GitHub release matching the erlexec version, it downloads and extracts it
-4. If the download fails or no binary is available, the build proceeds to compile from source
+3. On Linux, the build checks the local glibc. If it is older than 2.31, or the system has no glibc (such as musl), it skips the download and compiles from source
+4. If a binary is available in the GitHub release matching the erlexec version, it downloads and extracts it
+5. If the download fails or no binary is available, the build proceeds to compile from source
 
 This means in the common case, users get a fast binary download instead of waiting for compilation.
 

@@ -159,7 +159,22 @@ COMPILE_CPP = $(cpp_verbose) $(CXX) $(CXXFLAGS) $(CPPFLAGS) -c
 # The precompiled exec-port is downloaded only when erlexec is built as a
 # dependency of another project (rebar3 sets REBAR_BARE_COMPILER_OUTPUT_DIR).
 # REBUILD_ERLEXEC or SKIP_PRECOMPILED forces a local source build and never downloads.
-DOWNLOAD_PRECOMPILED := $(if $(or $(REBUILD_ERLEXEC),$(SKIP_PRECOMPILED)),,$(if $(REBAR_BARE_COMPILER_OUTPUT_DIR),1,))
+#
+# The Linux binaries are linked against glibc PRECOMPILED_MIN_GLIBC (the limit in
+# .github/workflows/build-precompiled.yaml; keep the two in step). A host with an
+# older glibc, or without glibc (musl), would fail at startup, so it builds from
+# source instead of downloading.
+PRECOMPILED_MIN_GLIBC ?= 2.31
+ifeq ($(UNAME_SYS),linux)
+  LOCAL_GLIBC_VERSION := $(shell getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $$2}')
+  # Empty when glibc is absent, getconf/awk/sort -V are missing, or the version is older.
+  LOCAL_GLIBC_OK      := $(shell [ -n "$(LOCAL_GLIBC_VERSION)" ] && printf '%s\n' '$(PRECOMPILED_MIN_GLIBC)' '$(LOCAL_GLIBC_VERSION)' | sort -VC && echo 1)
+  ifeq ($(LOCAL_GLIBC_OK),)
+    GLIBC_SKIP := 1
+  endif
+endif
+
+DOWNLOAD_PRECOMPILED := $(if $(or $(REBUILD_ERLEXEC),$(SKIP_PRECOMPILED),$(GLIBC_SKIP)),,$(if $(REBAR_BARE_COMPILER_OUTPUT_DIR),1,))
 
 all: $(if $(ERLEXEC_REBAR_COMPILE_INFO),info) download-attempt
 	+@if [ -n "$(DOWNLOAD_PRECOMPILED)" ] && [ -f "$(EXE_OUTPUT)" ]; then \
@@ -177,6 +192,8 @@ download-attempt:
 	@if [ -n "$(DOWNLOAD_PRECOMPILED)" ]; then \
 	  rm -f "$(EXE_OUTPUT)"; \
 	  $(CURDIR)/download-precompiled.sh || true; \
+	elif [ -n "$(GLIBC_SKIP)" ] && [ -n "$(REBAR_BARE_COMPILER_OUTPUT_DIR)" ] && [ -z "$(REBUILD_ERLEXEC)$(SKIP_PRECOMPILED)" ]; then \
+	  echo "===> Local libc is $(or $(LOCAL_GLIBC_VERSION),not glibc), older than glibc $(PRECOMPILED_MIN_GLIBC) or unsupported; building exec-port from source"; \
 	fi
 
 clean:
