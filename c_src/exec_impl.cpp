@@ -843,6 +843,17 @@ void process_pid_output(CmdInfo& ci, int stream_id, int maxsize)
         ci.forget_watch(fd);
         close(fd);
         fd = REDIRECT_CLOSE;
+        // In pty mode the stdin, stdout and stderr slots can share this master fd.
+        // Invalidate every slot that holds it, so erase_child() does not close an
+        // fd that reuses its number. If stdin was one of them, drop its queued
+        // input, as close_stdin() does.
+        if (ci.stream_fd[STDIN_FILENO] == fdc) {
+          ci.stdin_wr_pos = 0;
+          ci.stdin_queue.clear();
+        }
+        for (int i = STDIN_FILENO; i <= STDERR_FILENO; i++)
+          if (ci.stream_fd[i] == fdc)
+            ci.stream_fd[i] = REDIRECT_CLOSE;
         DEBUG(debug, "Eof reading pid %d's %s, closing fd=%d (%d)",
             ci.cmd_pid, stream_name(stream_id), fdc, ci.stream_fd[stream_id]);
         dead = true;
@@ -1106,7 +1117,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
     {
       char pts_name_pre[256];
       if (ptsname_r(fdm, pts_name_pre, sizeof(pts_name_pre)) == 0) {
-        fds_pre = open(pts_name_pre, O_RDWR | O_NOCTTY);
+        fds_pre = open(pts_name_pre, O_RDWR | O_NOCTTY | O_CLOEXEC);
         if (fds_pre >= 0) {
           spawn_fds.own(fds_pre);
           if (!op.pty_echo()) {
@@ -1349,7 +1360,7 @@ pid_t start_child(CmdOptions& op, std::string& error, bool* group_joined)
         DEBUG(true, "ptsname_r(%d) failed: %s", fdm, strerror(errno));
         exit(1);
       }
-      fds = open(pts_name, O_RDWR);
+      fds = open(pts_name, O_RDWR | O_CLOEXEC);
       if (fds < 0) {
         DEBUG(true, "open slave pty %s failed: %s", pts_name, strerror(errno));
         exit(1);
@@ -1959,8 +1970,9 @@ static std::vector<kinfo_proc> mac_group_procs(pid_t pgid)
 }
 
 // True when group <pgid> still holds a zombie whose parent is alive (not PID 1).
-// Such a zombie has exited but nobody has waited for it. macOS reports ESRCH
-// for it in kill(-pgid, 0), so the group must be treated as alive here.
+// Such a zombie has exited but nobody has waited for it. macOS can report ESRCH
+// for it in kill(-pgid, 0), so the group must be treated as alive here. (macOS
+// 27.2.1 reports EPERM instead, which the callers already count as alive.)
 static bool group_has_unreaped_child(pid_t pgid)
 {
   for (const kinfo_proc& kp : mac_group_procs(pgid))
@@ -2385,7 +2397,7 @@ static int service_group_cleanup(const TimeVal& now, MapChildrenT::iterator& it)
       // Re-check if the group is now dead after killing individual processes.
       // Use the same rules as the probe above: EPERM counts as alive, and an
       // unreaped zombie with a live parent keeps the group alive on macOS,
-      // where kill(-pgid, 0) reports ESRCH for it.
+      // where kill(-pgid, 0) can report ESRCH for it.
       errno = 0;
       int recheck_result = erl_exec_kill(-(it->second.cmd_gid), 0, SRCLOC);
       int recheck_errno = errno;
